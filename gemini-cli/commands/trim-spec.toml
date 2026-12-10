@@ -1,0 +1,8 @@
+description = "Create a tight plan-first .agents/PLAN.md before modifying any source code."
+prompt = """
+Plan the requested task without editing any source code yet:
+1. Inspect only the minimal files needed to understand the codebase.
+2. If anything critical is ambiguous, ask 2-4 crisp questions first.
+3. Write `.agents/PLAN.md` (< 80 lines) with Goal, Non-Goals, Files to Touch, Phased Steps, and exact Verification Commands.
+4. Summarize and wait for confirmation before coding.
+"""

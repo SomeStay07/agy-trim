@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Run unit & hook contract tests
+        run: python3 -m unittest discover -s tests -v
+      - name: Smoke test offline quota doctor
+        run: python3 core/doctor.py . --json > /dev/null
+      - name: Smoke test Sidecar HUD module
+        run: |
+          python3 -c "import importlib.util; s=importlib.util.spec_from_file_location('hud', 'sidecars/trim-hud/server.py'); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); assert 'estTranscriptTokens' in m.read_live_metrics()"
+      - name: Validate JSON manifests
+        run: |
+          python3 -c "import json, pathlib
+          for f in ['plugin.json', 'hooks.json', 'sidecars/trim-hud/sidecar.json', 'gemini-cli/gemini-extension.json', 'gemini-cli/hooks/hooks.json', '.agy-trim.example.json']:
+              json.loads(pathlib.Path(f).read_text(encoding='utf-8'))
+              print('Valid JSON:', f)"

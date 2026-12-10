@@ -1,0 +1,7 @@
+description = "Run a 100% offline workspace & session transcript audit for quota leaks, category token breakdown, and missing .antigravityignore."
+prompt = """
+Run an offline agy-trim Doctor audit:
+1. Run `python3 ${extensionPath}/../core/doctor.py "$PWD" --sessions` (add `--redact` if the user wants to share output publicly).
+2. Present the Baseline Context Breakdown (Rules, Skills, MCP schemas, Handoff) and any bloated >100k-token local transcripts.
+3. Offer concrete, minimal fixes for any detected bloat or missing `.antigravityignore` entries.
+"""

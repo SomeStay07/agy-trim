@@ -1,0 +1,61 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "name": "agy-trim-session-start",
+            "type": "command",
+            "command": "python3 ${extensionPath}/../adapters/gemini.py session_start"
+          }
+        ]
+      }
+    ],
+    "BeforeAgent": [
+      {
+        "hooks": [
+          {
+            "name": "agy-trim-before-agent",
+            "type": "command",
+            "command": "python3 ${extensionPath}/../adapters/gemini.py before_agent"
+          }
+        ]
+      }
+    ],
+    "BeforeTool": [
+      {
+        "matcher": "run_shell_command|read_file|write_file|replace",
+        "hooks": [
+          {
+            "name": "agy-trim-before-tool",
+            "type": "command",
+            "command": "python3 ${extensionPath}/../adapters/gemini.py before_tool"
+          }
+        ]
+      }
+    ],
+    "AfterTool": [
+      {
+        "matcher": "run_shell_command|read_file|write_file|replace",
+        "hooks": [
+          {
+            "name": "agy-trim-after-tool",
+            "type": "command",
+            "command": "python3 ${extensionPath}/../adapters/gemini.py after_tool"
+          }
+        ]
+      }
+    ],
+    "AfterAgent": [
+      {
+        "hooks": [
+          {
+            "name": "agy-trim-after-agent",
+            "type": "command",
+            "command": "python3 ${extensionPath}/../adapters/gemini.py after_agent"
+          }
+        ]
+      }
+    ]
+  }
+}

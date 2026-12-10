@@ -1,0 +1,8 @@
+description = "Write a fingerprinted .agents/HANDOFF.md (< 600 tokens) for fresh sessions or portable cross-tool handoff (Claude Code / Codex)."
+prompt = """
+Create or update `.agents/HANDOFF.md` (max 45 lines, ~500 tokens):
+1. Check `pwd`, `git rev-parse --abbrev-ref HEAD`, `git rev-parse --short HEAD`, and `git status -sb`.
+2. Start line 1 with `<!-- agy-trim: workspace=<abs_path> branch=<branch> head=<sha> -->`.
+3. Write sections: Goal, Branch/HEAD, Last Verified, Completed (with exact file paths), Next Step (Start Here), Key Decisions & Gotchas.
+4. If the user asks for a portable/cross-tool handoff (Claude Code, Codex, ChatGPT), also print a compact self-contained copy-paste prompt block.
+"""

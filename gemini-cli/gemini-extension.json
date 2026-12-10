@@ -1,0 +1,6 @@
+{
+  "name": "agy-trim",
+  "version": "0.3.0",
+  "description": "Zero-dependency engineering harness for Gemini CLI & Antigravity: circuit breaker, evidence-gated verification, guardrails, and offline quota doctor.",
+  "contextFileName": "GEMINI.md"
+}

@@ -1,0 +1,49 @@
+{
+  "agy-trim": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python3 adapters/agy.py session_start",
+        "timeout": 5
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python3 adapters/agy.py pre_invocation",
+        "timeout": 5
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "run_command|read_file|view_file|edit_file|write_file|replace_file_content|multi_replace_file_content|invoke_subagent|define_subagent|swarm",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 adapters/agy.py pre_tool_use",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "run_command|read_file|view_file|edit_file|write_file|replace_file_content|multi_replace_file_content|invoke_subagent|swarm",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 adapters/agy.py post_tool_use",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python3 adapters/agy.py stop",
+        "timeout": 5
+      }
+    ]
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "name": "agy-trim",
+  "version": "0.3.0",
+  "description": "Zero-dependency engineering harness & read-only Sidecar HUD for Antigravity and Gemini CLI: recursive subagent guard, cache-aware context monitor, fast-fail breaker, verification gate, and offline quota doctor.",
+  "logo": "assets/logo.svg",
+  "author": {
+    "name": "Timur Cheberda",
+    "url": "https://github.com/SomeStay07"
+  },
+  "homepage": "https://github.com/SomeStay07/agy-trim",
+  "repository": "https://github.com/SomeStay07/agy-trim"
+}

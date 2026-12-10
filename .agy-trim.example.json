@@ -1,0 +1,42 @@
+{
+  "enabled": true,
+  "circuitBreaker": {
+    "enabled": true,
+    "maxConsecutiveCommandErrors": 3,
+    "maxConsecutiveEditErrors": 3,
+    "maxRedundantReads": 4,
+    "fastFailFatalErrors": true,
+    "stallWarnSeconds": 300
+  },
+  "subagentGuard": {
+    "enabled": true,
+    "maxSpawnsPerTurn": 3,
+    "blockBroadProAudit": true,
+    "blockDuplicateRole": true,
+    "blockRecursiveSubagents": true,
+    "blockEnableSubagentTools": true
+  },
+  "guardrails": {
+    "enabled": true,
+    "blockSecretReads": true,
+    "blockDestructiveCommands": true,
+    "askOnPushOrPublish": true,
+    "extraDenyPatterns": [],
+    "extraAskPatterns": []
+  },
+  "verification": {
+    "enabled": true,
+    "maxStopRetries": 1,
+    "verifyCommands": [],
+    "ignoreExtensions": [".md", ".txt", ".rst", ".svg", ".png", ".jpg", ".gif", ".ico"],
+    "ignorePaths": [".agents/", ".gemini/", "docs/"]
+  },
+  "handoff": {
+    "enabled": true,
+    "handoffFile": ".agents/HANDOFF.md",
+    "maxInjectChars": 2400,
+    "contextWarnTokens": 180000,
+    "contextCriticalTokens": 235000,
+    "gitDriftGuard": true
+  }
+}
