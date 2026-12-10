@@ -47,6 +47,12 @@ Gemini CLI's extension bundle lives in [`gemini-cli/`](./gemini-cli/) so the rep
 python3 core/doctor.py /path/to/repo --sessions --redact
 ```
 
+## Live Terminal Demo
+
+<p align="center">
+  <img src="assets/demo.svg" alt="agy-trim terminal demo: strict validation, offline quota doctor, and recursive subagent guard" width="100%" />
+</p>
+
 ## Sidecar HUD
 
 `sidecars/trim-hud/` runs a local `127.0.0.1` Auxiliary Pane panel (Python stdlib `http.server`, read-only):

@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 390" width="860" height="390" role="img" aria-label="agy-trim terminal demo">
+  <style>
+    .bg { fill: #0d1117; }
+    .bar { fill: #161b22; }
+    .border { fill: none; stroke: #30363d; stroke-width: 1; }
+    .dot-r { fill: #ff5f56; }
+    .dot-y { fill: #ffbd2e; }
+    .dot-g { fill: #27c93f; }
+    .title { fill: #8b949e; font: 500 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    .txt { font: 400 13px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; fill: #c9d1d9; }
+    .prompt { fill: #38bdf8; font-weight: 600; }
+    .cmd { fill: #f0f6fc; }
+    .ok { fill: #3fb950; font-weight: 600; }
+    .warn { fill: #d29922; font-weight: 600; }
+    .dim { fill: #8b949e; }
+    .key { fill: #79c0ff; }
+    .val { fill: #a5d6ff; }
+
+    /* Clean staggered 12s loop (no flashy gimmicks, crisp step reveal) */
+    .s1 { opacity: 0; animation: show1 12s infinite; }
+    .s2 { opacity: 0; animation: show2 12s infinite; }
+    .s3 { opacity: 0; animation: show3 12s infinite; }
+    .s4 { opacity: 0; animation: show4 12s infinite; }
+    .s5 { opacity: 0; animation: show5 12s infinite; }
+    .s6 { opacity: 0; animation: show6 12s infinite; }
+    .cursor { animation: blink 1s step-end infinite; fill: #38bdf8; }
+
+    @keyframes show1 { 0%, 2% { opacity: 0; } 3%, 96% { opacity: 1; } 100% { opacity: 0; } }
+    @keyframes show2 { 0%, 10% { opacity: 0; } 11%, 96% { opacity: 1; } 100% { opacity: 0; } }
+    @keyframes show3 { 0%, 24% { opacity: 0; } 25%, 96% { opacity: 1; } 100% { opacity: 0; } }
+    @keyframes show4 { 0%, 34% { opacity: 0; } 35%, 96% { opacity: 1; } 100% { opacity: 0; } }
+    @keyframes show5 { 0%, 54% { opacity: 0; } 55%, 96% { opacity: 1; } 100% { opacity: 0; } }
+    @keyframes show6 { 0%, 64% { opacity: 0; } 65%, 96% { opacity: 1; } 100% { opacity: 0; } }
+    @keyframes blink { 0%, 50% { opacity: 1; } 51%, 100% { opacity: 0; } }
+  </style>
+
+  <!-- Window frame -->
+  <rect class="bg" x="0.5" y="0.5" width="859" height="389" rx="10" />
+  <path class="bar" d="M1 10.5 Q1 1 10.5 1 L849.5 1 Q859 1 859 10.5 L859 34 L1 34 Z" />
+  <rect class="border" x="0.5" y="0.5" width="859" height="389" rx="10" />
+  <line x1="1" y1="34" x2="859" y2="34" stroke="#30363d" stroke-width="1" />
+
+  <!-- Window controls -->
+  <circle class="dot-r" cx="20" cy="17.5" r="5.5" />
+  <circle class="dot-y" cx="38" cy="17.5" r="5.5" />
+  <circle class="dot-g" cx="56" cy="17.5" r="5.5" />
+  <text class="title" x="430" y="21.5" text-anchor="middle">zsh — agy-trim (v0.3.0)</text>
+
+  <!-- Step 1: Validate plugin -->
+  <g class="s1">
+    <text class="txt" x="20" y="62"><tspan class="prompt">$</tspan> <tspan class="cmd">agy plugin validate --strict https://github.com/SomeStay07/agy-trim</tspan></text>
+  </g>
+  <g class="s2">
+    <text class="txt dim" x="20" y="84">Validating agy-trim (plugin.json)</text>
+    <text class="txt dim" x="20" y="104">  skills 4 · agents 0 · rules 1 · hooks 1 · mcpServers 0 · sidecars 1</text>
+    <text class="txt ok" x="20" y="124">✔ Validation passed</text>
+  </g>
+
+  <!-- Step 2: Offline Doctor -->
+  <g class="s3">
+    <text class="txt" x="20" y="156"><tspan class="prompt">$</tspan> <tspan class="cmd">python3 core/doctor.py . --sessions --redact</tspan></text>
+  </g>
+  <g class="s4">
+    <text class="txt dim" x="20" y="178">Mode: 100% offline (zero network requests) | Workspace: &lt;workspace:6ba92dda&gt;</text>
+    <text class="txt" x="20" y="198">- Always-on rules (workspace + global): <tspan class="ok">~171 tokens</tspan> (0.9% of 20k budget)</text>
+    <text class="txt" x="20" y="218">- Skill metadata: ~121 tokens | MCP schemas: ~0 tokens | Local bloated (&gt;240k): 0</text>
+  </g>
+
+  <!-- Step 3: Live PreToolUse recursion guard -->
+  <g class="s5">
+    <text class="txt" x="20" y="250"><tspan class="prompt">$</tspan> <tspan class="cmd">python3 adapters/agy.py pre_tool_use &lt;&lt;&lt; '{"toolCall":{"name":"define_subagent","args":{"EnableSubagentTools":true}}}'</tspan></text>
+  </g>
+  <g class="s6">
+    <text class="txt" x="20" y="274">{</text>
+    <text class="txt" x="34" y="294"><tspan class="key">"decision"</tspan>: <tspan class="warn">"force_ask"</tspan>,</text>
+    <text class="txt" x="34" y="314"><tspan class="key">"reason"</tspan>: <tspan class="val">"[agy-trim subagent guard] EnableSubagentTools=true can trigger recursive</tspan></text>
+    <text class="txt" x="48" y="334"><tspan class="val">subagent deadlocks (child spawning grandchild). Confirm explicitly if needed."</tspan></text>
+    <text class="txt" x="20" y="354">}</text>
+    <text class="txt" x="20" y="376"><tspan class="prompt">$</tspan> </text>
+    <rect class="cursor" x="36" y="364" width="8" height="14" />
+  </g>
+</svg>
