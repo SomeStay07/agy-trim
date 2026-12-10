@@ -16,7 +16,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "run_command|read_file|view_file|edit_file|write_file|replace_file_content|multi_replace_file_content|invoke_subagent|define_subagent|swarm",
+        "matcher": "run_command|read_file|view_file|read_many_files|view_content_chunk|edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|invoke_subagent|define_subagent|swarm",
         "hooks": [
           {
             "type": "command",
@@ -28,7 +28,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "run_command|read_file|view_file|edit_file|write_file|replace_file_content|multi_replace_file_content|invoke_subagent|swarm",
+        "matcher": "run_command|read_file|view_file|read_many_files|view_content_chunk|edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|invoke_subagent|swarm",
         "hooks": [
           {
             "type": "command",

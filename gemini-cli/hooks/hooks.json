@@ -24,7 +24,7 @@
     ],
     "BeforeTool": [
       {
-        "matcher": "run_shell_command|read_file|write_file|replace",
+        "matcher": "run_shell_command|read_file|read_many_files|write_file|edit_file|replace",
         "hooks": [
           {
             "name": "agy-trim-before-tool",
@@ -36,7 +36,7 @@
     ],
     "AfterTool": [
       {
-        "matcher": "run_shell_command|read_file|write_file|replace",
+        "matcher": "run_shell_command|read_file|read_many_files|write_file|edit_file|replace",
         "hooks": [
           {
             "name": "agy-trim-after-tool",

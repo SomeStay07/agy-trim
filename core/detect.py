@@ -18,17 +18,21 @@ class DetectedStack:
     suggested_ignores: list[str]
 
 
-def _detect_node_pm(root: Path) -> str:
-    if (root / "pnpm-lock.yaml").is_file():
-        return "pnpm"
-    if (root / "bun.lockb").is_file() or (root / "bun.lock").is_file():
-        return "bun"
-    if (root / "yarn.lock").is_file():
-        return "yarn"
+def _detect_node_pm(root: Path, workspace_root: Path | None = None) -> str:
+    search_dirs = [root]
+    if workspace_root and workspace_root != root:
+        search_dirs.append(workspace_root)
+    for d in search_dirs:
+        if (d / "pnpm-lock.yaml").is_file():
+            return "pnpm"
+        if (d / "bun.lockb").is_file() or (d / "bun.lock").is_file():
+            return "bun"
+        if (d / "yarn.lock").is_file():
+            return "yarn"
     return "npm"
 
 
-def _detect_node_commands(root: Path) -> list[str]:
+def _detect_node_commands(root: Path, workspace_root: Path | None = None) -> list[str]:
     pkg_path = root / "package.json"
     if not pkg_path.is_file():
         return []
@@ -40,7 +44,7 @@ def _detect_node_commands(root: Path) -> list[str]:
     if not isinstance(scripts, dict):
         return []
 
-    pm = _detect_node_pm(root)
+    pm = _detect_node_pm(root, workspace_root=workspace_root)
     run_prefix = f"{pm} run" if pm in ("npm", "pnpm", "bun") else pm
     cmds: list[str] = []
 
@@ -58,14 +62,19 @@ def _detect_node_commands(root: Path) -> list[str]:
     return cmds
 
 
-def _detect_python_commands(root: Path) -> list[str]:
+def _detect_python_commands(root: Path, workspace_root: Path | None = None) -> list[str]:
     has_pyproject = (root / "pyproject.toml").is_file()
     has_pytest_ini = (root / "pytest.ini").is_file()
-    has_tests_dir = (root / "tests").is_dir() or (root / "test").is_dir()
-    if not (has_pyproject or has_pytest_ini or (root / "setup.py").is_file() or (root / "requirements.txt").is_file()):
+    tests_dir = root / "tests"
+    has_tests_dir = tests_dir.is_dir() or (root / "test").is_dir()
+    has_py_marker = has_pyproject or has_pytest_ini or (root / "setup.py").is_file() or (root / "requirements.txt").is_file()
+    if not has_py_marker:
+        if tests_dir.is_dir() and any(tests_dir.glob("test_*.py")):
+            return ["python3 -m unittest discover -s tests"]
         return []
 
-    prefix = "uv run " if (root / "uv.lock").is_file() else ""
+    has_uv_lock = (root / "uv.lock").is_file() or bool(workspace_root and (workspace_root / "uv.lock").is_file())
+    prefix = "uv run " if has_uv_lock else ""
     cmds: list[str] = []
     if has_pytest_ini or has_tests_dir:
         cmds.append(f"{prefix}pytest" if prefix else "pytest")
@@ -101,7 +110,7 @@ def _detect_makefile_commands(root: Path) -> list[str]:
     return cmds
 
 
-def detect_stacks(workspace: str | Path) -> list[DetectedStack]:
+def detect_stacks(workspace: str | Path, *, workspace_root: Path | None = None) -> list[DetectedStack]:
     """Detect all active stacks and recommended verification commands in `workspace`."""
     root = Path(workspace)
     if not root.is_dir():
@@ -110,7 +119,7 @@ def detect_stacks(workspace: str | Path) -> list[DetectedStack]:
     detected: list[DetectedStack] = []
 
     if (root / "package.json").is_file():
-        cmds = _detect_node_commands(root)
+        cmds = _detect_node_commands(root, workspace_root=workspace_root)
         detected.append(
             DetectedStack(
                 name="TypeScript/JavaScript",
@@ -119,8 +128,11 @@ def detect_stacks(workspace: str | Path) -> list[DetectedStack]:
             )
         )
 
-    if any((root / marker).is_file() for marker in ("pyproject.toml", "pytest.ini", "setup.py", "requirements.txt")):
-        cmds = _detect_python_commands(root)
+    has_py = any((root / marker).is_file() for marker in ("pyproject.toml", "pytest.ini", "setup.py", "requirements.txt")) or (
+        (root / "tests").is_dir() and any((root / "tests").glob("test_*.py"))
+    )
+    if has_py:
+        cmds = _detect_python_commands(root, workspace_root=workspace_root)
         detected.append(
             DetectedStack(
                 name="Python",
@@ -176,6 +188,12 @@ def detect_stacks(workspace: str | Path) -> list[DetectedStack]:
     return detected
 
 
+def _has_test_cmd(cmds: list[str]) -> bool:
+    return any(
+        tok in c for c in cmds for tok in ("test", "pytest", "unittest", "vitest", "jest")
+    )
+
+
 def get_recommended_verify_commands(
     workspace: str | Path,
     configured: list[str] | None = None,
@@ -190,11 +208,12 @@ def get_recommended_verify_commands(
         for cmd in stack.verify_commands:
             if cmd not in cmds:
                 cmds.append(cmd)
-    if cmds or not mutated_files:
+    if (cmds and _has_test_cmd(cmds)) or not mutated_files:
         return cmds
 
     # Monorepo fallback: walk up from each mutated file's parent dir to workspace root
     checked_dirs: set[Path] = {root}
+    sub_results: list[str] = []
     for mf in mutated_files:
         p = Path(mf)
         full = p if p.is_absolute() else (root / p)
@@ -204,14 +223,14 @@ def get_recommended_verify_commands(
                 cur = cur.parent
                 continue
             checked_dirs.add(cur)
-            sub_stacks = detect_stacks(cur)
+            sub_stacks = detect_stacks(cur, workspace_root=root)
             sub_cmds = [c for s in sub_stacks for c in s.verify_commands]
             if sub_cmds:
                 rel_dir = cur.relative_to(root).as_posix()
                 for c in sub_cmds:
                     scoped = f"(cd {rel_dir} && {c})"
-                    if scoped not in cmds:
-                        cmds.append(scoped)
+                    if scoped not in sub_results:
+                        sub_results.append(scoped)
                 break
             cur = cur.parent
-    return cmds
+    return sub_results + [c for c in cmds if c not in sub_results]

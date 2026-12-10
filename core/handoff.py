@@ -1,4 +1,4 @@
-"""Exact-token context monitor, cold-start snapshot, fingerprinted Handoff, git drift, and stall watchdog (v0.4)."""
+"""Exact-token context monitor, cold-start snapshot, fingerprinted Handoff, git drift, and stall watchdog (v0.5)."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from typing import Any
 from core.transcript import read_latest_usage
 
 _FINGERPRINT_RE = re.compile(r"<!--\s*agy-trim:\s*([^>]+?)\s*-->")
-_KV_RE = re.compile(r"(\w+)=([^\s]+)")
+_KV_QUOTED_RE = re.compile(r"""(\w+)=(?:"([^"]*)"|'([^']*)'|(.+?)(?=\s+\w+=|$))""")
 _SNAPSHOT_IGNORE = {
     ".git",
     "node_modules",
@@ -28,10 +28,15 @@ _SNAPSHOT_IGNORE = {
 
 
 def parse_handoff_fingerprint(content: str) -> dict[str, str]:
+    """Parse `<!-- agy-trim: workspace="..." branch=... -->`, supporting spaces & quotes."""
     m = _FINGERPRINT_RE.search(content)
     if not m:
         return {}
-    return {k.lower(): v for k, v in _KV_RE.findall(m.group(1))}
+    out: dict[str, str] = {}
+    for k, dq, sq, bare in _KV_QUOTED_RE.findall(m.group(1).strip()):
+        val = dq if dq else (sq if sq else bare.strip())
+        out[k.lower()] = val
+    return out
 
 
 def _build_workspace_snapshot(cwd: str, head: str) -> str:
@@ -66,18 +71,14 @@ def handle_session_start(
     cfg: dict[str, Any],
     now_epoch: float | None = None,
 ) -> list[str]:
-    """Return startup system messages (compact HANDOFF.md + workspace snapshot + git baseline)."""
+    """Record git baseline and return startup system messages (HANDOFF.md or workspace snapshot)."""
     now = now_epoch if now_epoch is not None else time.time()
     state["lastEventEpoch"] = now
     state["lastTurnEpoch"] = now
-    h_cfg = cfg.get("handoff", {})
-    if not h_cfg.get("enabled", True):
-        return []
 
-    messages: list[str] = []
     current_head = ""
     current_branch = ""
-
+    # Always capture git baseline & pre-existing dirty files even if handoff injection is disabled
     if cwd:
         from core.git_utils import get_dirty_files, get_head_info, is_git_repo
 
@@ -89,6 +90,11 @@ def handle_session_start(
                 current_branch = current_head.split("@", 1)[0]
             state["initialDirtyFiles"] = get_dirty_files(cwd)
 
+    h_cfg = cfg.get("handoff", {})
+    if not h_cfg.get("enabled", True):
+        return []
+
+    messages: list[str] = []
     handoff_loaded = False
     if cwd:
         handoff_rel = h_cfg.get("handoffFile", ".agents/HANDOFF.md")
@@ -107,7 +113,8 @@ def handle_session_start(
                     fp_ws = fp.get("workspace", "")
                     fp_branch = fp.get("branch", "")
                     resolved_cwd = os.path.realpath(cwd)
-                    if fp_ws and fp_ws != resolved_cwd:
+                    resolved_fp_ws = os.path.realpath(fp_ws) if fp_ws else ""
+                    if fp_ws and resolved_fp_ws != resolved_cwd:
                         warnings.append(
                             f"Workspace mismatch: handoff recorded `{fp_ws}`, current workspace is `{resolved_cwd}`."
                         )
@@ -142,6 +149,7 @@ def handle_pre_invocation(
     *,
     transcript_path: str | None = None,
     now_epoch: float | None = None,
+    runtime: str = "agy",
 ) -> list[str]:
     """Return debounced system messages for git drift, exact-token context guard, and stall watchdog."""
     now = now_epoch if now_epoch is not None else time.time()
@@ -153,6 +161,8 @@ def handle_pre_invocation(
     if invocation_num == 0:
         state["stopContinueCount"] = 0
         state["turnSubagentSpawns"] = 0
+        # Allow CLI commands to retry cleanly on a new user turn after re-authentication
+        state["fatalCmdErrors"] = {}
         state["turnNumber"] = int(state.get("turnNumber", 0)) + 1
         state["lastTurnEpoch"] = now
 
@@ -169,7 +179,7 @@ def handle_pre_invocation(
 
     state["lastEventEpoch"] = now
 
-    # Fast O(1) tail-read (<1ms) for exact model-reported tokens & cache hit %
+    # Expanding tail-read for exact model-reported tokens & cache hit %
     usage = read_latest_usage(transcript_path)
     ctx_tokens = int(usage["contextTokens"])
     if ctx_tokens > 0:
@@ -182,28 +192,34 @@ def handle_pre_invocation(
     if not h_cfg.get("enabled", True):
         return messages
 
-    # 1. Git HEAD drift detection (turn start only)
+    # 1. Zero-subprocess Git HEAD drift detection (turn start only)
     if invocation_num == 0 and h_cfg.get("gitDriftGuard", True) and cwd:
-        from core.git_utils import get_head_info, is_git_repo
+        from core.git_utils import get_head_info
 
-        if is_git_repo(cwd):
-            current_head = get_head_info(cwd)
-            last_head = state.get("lastSeenGitHead", "")
-            if current_head:
-                if last_head and current_head != last_head:
-                    messages.append(
-                        f"[agy-trim git drift] Repository HEAD changed from `{last_head}` to `{current_head}`. "
-                        "Re-verify assumptions against current files before editing."
-                    )
-                state["lastSeenGitHead"] = current_head
+        current_head = get_head_info(cwd)
+        last_head = state.get("lastSeenGitHead", "")
+        if current_head:
+            if last_head and current_head != last_head:
+                messages.append(
+                    f"[agy-trim git drift] Repository HEAD changed from `{last_head}` to `{current_head}`. "
+                    "Re-verify assumptions against current files before editing."
+                )
+            state["lastSeenGitHead"] = current_head
 
-    # 2. Exact-token cache-aware context guard (turn start only)
+    # 2. Exact-token cache-aware context guard (turn start only; resets after compaction drop)
     if invocation_num == 0 and ctx_tokens > 0:
         warned: list[str] = state.setdefault("warnedBuckets", [])
         warn_toks = int(h_cfg.get("contextWarnTokens", 180000))
         crit_toks = int(h_cfg.get("contextCriticalTokens", 235000))
+
+        # Re-arm warnings if compaction dropped context well below warn threshold
+        if ctx_tokens < int(warn_toks * 0.75) and warned:
+            state["warnedBuckets"] = []
+            warned = state["warnedBuckets"]
+
         hit_note = f", cache hit {usage['lastCacheHitPct']}%" if usage["lastCacheHitPct"] is not None else ""
         label = "tokens" if usage["exact"] else "est. tokens"
+        compact_cmd = "/compress" if runtime == "gemini" else "/compact"
 
         if ctx_tokens >= crit_toks and "ctx_critical" not in warned:
             warned.append("ctx_critical")
@@ -212,13 +228,13 @@ def handle_pre_invocation(
             messages.append(
                 f"[agy-trim context guard] Context at {ctx_tokens:,} {label}{hit_note} (near ~240k-300k auto-compaction zone). "
                 "If switching tasks or after cache cools, run `trim-handoff` for a clean chat; "
-                "if staying in the same files, `/compact` right after your next clean `git commit`."
+                f"if staying in the same files, `{compact_cmd}` right after your next clean `git commit`."
             )
         elif ctx_tokens >= warn_toks and "ctx_warn" not in warned:
             warned.append("ctx_warn")
             messages.append(
                 f"[agy-trim context guard] Context at {ctx_tokens:,} {label}{hit_note}. "
-                "Ride the hot prompt cache while working in the same files; consider `/compact` after a clean commit or debug loop."
+                f"Ride the hot prompt cache while working in the same files; consider `{compact_cmd}` after a clean commit or debug loop."
             )
 
     return messages

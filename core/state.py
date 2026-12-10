@@ -1,15 +1,22 @@
-"""Atomic per-conversation state & workspace subagent-depth tracker (v0.4).
+"""Atomic per-conversation state & workspace subagent-depth tracker (v0.5).
 
-Uses lightweight `os.path` operations to keep hook startup latency minimal.
+Uses advisory file locking (`fcntl.flock`) + atomic `os.replace` so parallel
+hook invocations never lose updates or corrupt JSON state.
 """
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
 import os
 import re
 import time
-from typing import Any
+from typing import Any, Iterator
+
+try:
+    import fcntl
+except ImportError:  # Windows fallback
+    fcntl = None  # type: ignore[assignment]
 
 _SAFE_ID_RE = re.compile(r"[^a-zA-Z0-9._-]+")
 _SUBAGENT_TTL_SECONDS = 900.0
@@ -22,6 +29,50 @@ def _tmp_root() -> str:
 def _safe_id(conversation_id: str) -> str:
     cleaned = _SAFE_ID_RE.sub("_", conversation_id or "default")
     return cleaned[:96] or "default"
+
+
+def _norm_workspace(workspace: str) -> str:
+    if not workspace:
+        return "default"
+    try:
+        return os.path.realpath(workspace)
+    except OSError:
+        return workspace
+
+
+@contextmanager
+def state_lock(path: str | os.PathLike[str]) -> Iterator[None]:
+    """Acquire an exclusive advisory lock around read-modify-write state updates."""
+    if fcntl is None:
+        yield
+        return
+    fpath = os.fspath(path)
+    lock_fd = None
+    try:
+        parent = os.path.dirname(fpath)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        lock_fd = open(f"{fpath}.lock", "a+", encoding="utf-8")
+        fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX)
+    except OSError:
+        if lock_fd is not None:
+            try:
+                lock_fd.close()
+            except OSError:
+                pass
+            lock_fd = None
+    try:
+        yield
+    finally:
+        if lock_fd is not None:
+            try:
+                fcntl.flock(lock_fd.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+            try:
+                lock_fd.close()
+            except OSError:
+                pass
 
 
 def resolve_state_path(
@@ -42,7 +93,8 @@ def resolve_state_path(
 def resolve_workspace_tracker_path(workspace: str, plugin_data_dir: str | None = None) -> str:
     import hashlib
 
-    ws_hash = hashlib.sha256((workspace or "default").encode("utf-8", errors="ignore")).hexdigest()[:12]
+    ws_norm = _norm_workspace(workspace)
+    ws_hash = hashlib.sha256(ws_norm.encode("utf-8", errors="ignore")).hexdigest()[:12]
     base = (
         os.path.join(plugin_data_dir, "ws")
         if plugin_data_dir
@@ -63,13 +115,16 @@ def default_state() -> dict[str, Any]:
         "codeMutated": False,
         "mutatedSinceVerify": False,
         "mutatedFiles": [],
+        "shellCommandRan": False,
         "lastVerifyPassed": False,
         "lastVerifyFailed": False,
+        "lastTestFailed": False,
         "lastVerifyMasked": False,
         "lastVerifyCmd": "",
         "stopContinueCount": 0,
         "warnedBuckets": [],
         "cmdFailCounts": {},
+        "consecutiveShellFails": 0,
         "fatalCmdErrors": {},
         "editFailCounts": {},
         "readCounts": {},
@@ -105,7 +160,9 @@ def load_state(path: str | os.PathLike[str]) -> dict[str, Any]:
 def save_state(path: str | os.PathLike[str], state: dict[str, Any]) -> None:
     fpath = os.fspath(path)
     try:
-        os.makedirs(os.path.dirname(fpath), exist_ok=True)
+        parent = os.path.dirname(fpath)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
         tmp_path = f"{fpath}.tmp.{os.getpid()}"
         with open(tmp_path, "w", encoding="utf-8") as fh:
             json.dump(state, fh, ensure_ascii=False)
@@ -119,8 +176,15 @@ def publish_hud_metrics(
     workspace: str,
     transcript_path: str,
     state: dict[str, Any],
+    *,
+    plugin_data_dir: str | None = None,
 ) -> None:
     """Write a compact read-only telemetry snapshot for the Sidecar HUD."""
+    # Prevent subagents from clobbering the main conversation's HUD snapshot
+    if workspace and conversation_id and has_other_active_parent(
+        workspace, conversation_id, plugin_data_dir=plugin_data_dir
+    ):
+        return
     try:
         hud_path = resolve_hud_metrics_path()
         snapshot = {
@@ -130,12 +194,14 @@ def publish_hud_metrics(
             "transcriptPath": transcript_path,
             "turnNumber": int(state.get("turnNumber", 0)),
             "lastTurnEpoch": float(state.get("lastTurnEpoch", 0.0)),
+            "lastEventEpoch": float(state.get("lastEventEpoch", 0.0)),
             "estTranscriptTokens": int(state.get("estTranscriptTokens", 0)),
             "lastCacheHitPct": state.get("lastCacheHitPct"),
             "activeModel": str(state.get("activeModel") or ""),
             "blockedCount": int(state.get("blockedCount", 0)),
             "lastBlockReason": str(state.get("lastBlockReason", ""))[:200],
             "lastVerifyPassed": bool(state.get("lastVerifyPassed", False)),
+            "lastVerifyFailed": bool(state.get("lastVerifyFailed", False)),
             "lastVerifyMasked": bool(state.get("lastVerifyMasked", False)),
             "lastVerifyCmd": str(state.get("lastVerifyCmd", ""))[:120],
             "codeMutated": bool(state.get("codeMutated", False)),
@@ -158,21 +224,22 @@ def record_parent_subagent_spawn(
         return
     now = now_epoch if now_epoch is not None else time.time()
     tracker = resolve_workspace_tracker_path(workspace, plugin_data_dir)
-    data: dict[str, float] = {}
-    if os.path.isfile(tracker):
-        try:
-            with open(tracker, "r", encoding="utf-8") as fh:
-                raw = json.load(fh)
-            if isinstance(raw, dict):
-                data = {
-                    k: float(v)
-                    for k, v in raw.items()
-                    if isinstance(v, (int, float)) and (now - float(v)) < _SUBAGENT_TTL_SECONDS
-                }
-        except (OSError, json.JSONDecodeError, ValueError):
-            pass
-    data[conversation_id] = now
-    save_state(tracker, data)
+    with state_lock(tracker):
+        data: dict[str, float] = {}
+        if os.path.isfile(tracker):
+            try:
+                with open(tracker, "r", encoding="utf-8") as fh:
+                    raw = json.load(fh)
+                if isinstance(raw, dict):
+                    data = {
+                        k: float(v)
+                        for k, v in raw.items()
+                        if isinstance(v, (int, float)) and (now - float(v)) < _SUBAGENT_TTL_SECONDS
+                    }
+            except (OSError, json.JSONDecodeError, ValueError):
+                pass
+        data[conversation_id] = now
+        save_state(tracker, data)
 
 
 def clear_parent_subagent_spawn(
@@ -185,14 +252,15 @@ def clear_parent_subagent_spawn(
     tracker = resolve_workspace_tracker_path(workspace, plugin_data_dir)
     if not os.path.isfile(tracker):
         return
-    try:
-        with open(tracker, "r", encoding="utf-8") as fh:
-            raw = json.load(fh)
-        if isinstance(raw, dict) and conversation_id in raw:
-            raw.pop(conversation_id, None)
-            save_state(tracker, raw)
-    except (OSError, json.JSONDecodeError):
-        pass
+    with state_lock(tracker):
+        try:
+            with open(tracker, "r", encoding="utf-8") as fh:
+                raw = json.load(fh)
+            if isinstance(raw, dict) and conversation_id in raw:
+                raw.pop(conversation_id, None)
+                save_state(tracker, raw)
+        except (OSError, json.JSONDecodeError):
+            pass
 
 
 def has_other_active_parent(

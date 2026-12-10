@@ -167,6 +167,20 @@ class TestGeminiAdapterContract(unittest.TestCase):
             )
             self.assertEqual(res, {"decision": "allow"})
 
+    def test_session_start_emits_hook_specific_output_additional_context(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            (ws / ".agents").mkdir()
+            (ws / ".agents" / "HANDOFF.md").write_text("# Handoff\n- Goal: Verify Gemini", encoding="utf-8")
+            res = _run_adapter(
+                self.script,
+                "session_start",
+                {"session_id": "gem-3", "cwd": tmp},
+            )
+            self.assertIn("hookSpecificOutput", res)
+            self.assertEqual(res["hookSpecificOutput"]["hookEventName"], "SessionStart")
+            self.assertIn("Goal: Verify Gemini", res["hookSpecificOutput"]["additionalContext"])
+
 
 if __name__ == "__main__":
     unittest.main()

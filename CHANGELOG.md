@@ -2,6 +2,23 @@
 
 All notable changes to `agy-trim` are documented in this file.
 
+## [0.5.0] - 2026-12-10
+
+### Security & Guardrails Hardening
+- **Deep shell & nested-wrapper inspection (`core/guardrails.py`)**: quote-aware preprocessing with POSIX `\` line continuations, heredoc skipping, nested shell recursion (`bash -c`, `sh -c`, `bash -c --`, `eval`, `find -exec`), `$(...)` / backtick substitution scanning, `xargs` (`-I {}` placeholder detection), `sudo -u`/`env -u`/`nice`/`exec -a` unwrapping, piped/heredoc SQL client detection, `rm` path-traversal & system-dir checks, and `git push` refspec (`+main`, `:main`, `--force-if-includes`, `-fu`, `--delete`) blocking.
+- **Secret exfiltration & symlink protection (`core/guardrails.py`)**: resolves symlinks via `os.path.realpath()` before secret checks; guards `read_many_files`, `< .env cat`, `base64`/`source`/`cp`/`curl @.env`, and inline `python`/`node` secret/env reads without false-tripping `grep "credentials.json" src/`, `cp .env.example .env`, `git push --dry-run`, or `printenv PATH`.
+- **Hardened test-integrity guard (`core/guardrails.py`)**: checks existing file assertion counts on `write_file`/`write_to_file` overwrites (including empty `content=""`), strips `#` / `//` comment lines so commented-out assertions cannot hide weakening, scopes `.skip()` strictly to test runners (no `db.users.skip(10)` false positives), and checks `skipif`/`xfail` when tests are failing.
+- **Binary/media exemption & pagination (`core/guardrails.py`, `core/circuit_breaker.py`)**: exempts PDFs/images/audio/video from impossible `StartLine`/`EndLine` requirements, supports non-zero `ByteOffset` pagination, and includes `limit` in `_read_key()` so Gemini CLI progressive reads never trip the read-loop breaker.
+
+### Verification, Concurrency & Lifecycle
+- **Sound verification tracking (`core/verification.py`, `core/detect.py`)**: parses executed shell segments so `echo "pytest"` / `git commit -m "fix pytest"` can never spoof passing verification; separates test runners from linters so `ruff`/`eslint` cannot erase a failing `pytest` run; rejects `pytest\necho ok`, `pytest & true`, `set -e` without `pipefail`, and spoofed `# set -o pipefail` comments; fixes `.lstrip("./")` dotfile ignore bug (`.gemini/`), detects multi-package polyglot monorepo edits, and inherits root lockfile package managers (`pnpm`/`yarn`/`bun`/`uv`).
+- **Race-free state & subagent lifecycle (`core/state.py`, `core/circuit_breaker.py`, `adapters/agy.py`)**: adds advisory `fcntl.flock` locking around state & workspace-tracker mutations (zero lost updates under 10-way parallel hook calls), normalizes workspace hashes via `os.path.realpath()` (fixes macOS `/var` vs `/private/var`), clears parent subagent locks unconditionally on `Stop` (including crash/cancel) and `PreInvocation(0)`, enforces `swarm` `n`/`tasks` and `subagents[]` fan-out caps, detects alternating failing shell loops, and prevents read/edit breaker deadlocks.
+
+### Telemetry, Protocol, HUD & Doctor
+- **Zero-subprocess `.git/HEAD` reads & expanding transcript tail (`core/git_utils.py`, `core/transcript.py`)**: pure-Python `.git/HEAD` + `packed-refs` lookup cuts `SessionStart` p50 by ~30% and `PreInvocation` p50 by ~38%; expanding tail windows (`64 KB -> 4 MB`) survive >120 KB trailing tool outputs; streaming `analyze_transcript()` with `(mtime_ns, size)` caching cuts repeated HUD polls to <0.1 ms; adds Gemini CLI `chats/*.json` token parsing without double-counting `cached`.
+- **Protocol & Sidecar HUD hardening (`sidecars/trim-hud/server.py`, `adapters/gemini.py`, `hooks.json`)**: Sidecar HUD now honors `ANTIGRAVITY_SIDECAR_WEB_PORT`, builds SVG via DOM `createElementNS` + `textContent` (eliminating `innerHTML` XSS), adds CSP + `Host` allowlist + `404`, and displays `Verify: FAIL` + active `lastEventEpoch` freshness; Gemini CLI adapter emits `hookSpecificOutput.additionalContext` per official Hooks spec; fixes `trim-doctor` skill invocation path and `/compress` in `gemini-cli/GEMINI.md`.
+- **Accurate offline Doctor (`core/doctor.py`)**: excludes non-AI `<workspace>/rules/` folders, reports malformed `mcp_config.json` as a `HIGH` finding, skips disabled MCP servers, normalizes `.antigravityignore` globs, and redacts custom rule filenames under `--redact`.
+
 ## [0.4.0] - 2026-12-10
 
 ### Added

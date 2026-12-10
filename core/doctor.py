@@ -62,11 +62,11 @@ def _collect_workspace_rule_files(root: Path) -> list[Path]:
         p = root / name
         if p.is_file():
             candidates.append(p)
-    for rules_dir in (root / ".agents" / "rules", root / "rules"):
-        if rules_dir.is_dir():
-            for md in sorted(rules_dir.glob("*.md")):
-                if md not in candidates:
-                    candidates.append(md)
+    rules_dir = root / ".agents" / "rules"
+    if rules_dir.is_dir():
+        for md in sorted(rules_dir.glob("*.md")):
+            if md not in candidates:
+                candidates.append(md)
     return candidates
 
 
@@ -135,24 +135,42 @@ def _scan_skills(skills_dir: Path) -> tuple[int, int]:
 
 
 def _inspect_mcp_config(path: Path) -> dict[str, Any]:
+    empty = {
+        "count": 0,
+        "names": [],
+        "bytes": 0,
+        "estConfigTokens": 0,
+        "estRuntimeSchemaTokens": 0,
+        "invalidJson": False,
+    }
     if not path.is_file():
-        return {"count": 0, "names": [], "bytes": 0, "estConfigTokens": 0, "estRuntimeSchemaTokens": 0}
+        return empty
     try:
         raw = path.read_text(encoding="utf-8", errors="ignore")
         data = json.loads(raw)
-    except (OSError, json.JSONDecodeError):
-        return {"count": 0, "names": [], "bytes": 0, "estConfigTokens": 0, "estRuntimeSchemaTokens": 0}
+    except json.JSONDecodeError:
+        empty["invalidJson"] = True
+        return empty
+    except OSError:
+        return empty
+    if not isinstance(data, dict):
+        empty["invalidJson"] = True
+        return empty
     servers = data.get("mcpServers")
     if isinstance(servers, dict):
-        names = list(servers.keys())
+        names = [
+            name for name, cfg in servers.items()
+            if not (isinstance(cfg, dict) and cfg.get("disabled") is True)
+        ]
         return {
             "count": len(names),
             "names": names,
             "bytes": len(raw.encode("utf-8")),
             "estConfigTokens": _est_tokens(raw),
             "estRuntimeSchemaTokens": len(names) * 1200,
+            "invalidJson": False,
         }
-    return {"count": 0, "names": [], "bytes": 0, "estConfigTokens": 0, "estRuntimeSchemaTokens": 0}
+    return empty
 
 
 def scan_local_sessions(home_dir: Path | None = None, redact: bool = False, limit: int = 10) -> dict[str, Any]:
@@ -220,11 +238,14 @@ def run_doctor(
     ignore_lines: set[str] = set()
     if ignore_path.is_file():
         try:
-            ignore_lines = {
-                line.strip().rstrip("/")
-                for line in ignore_path.read_text(encoding="utf-8", errors="ignore").splitlines()
-                if line.strip() and not line.strip().startswith("#")
-            }
+            for line in ignore_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+                s = line.strip()
+                if not s or s.startswith("#"):
+                    continue
+                # Normalize glob forms like `**/node_modules`, `/dist/`, `dist/**`, `./build`
+                s = s.removeprefix("**/").removeprefix("./").lstrip("/").removesuffix("/**").rstrip("/")
+                if s:
+                    ignore_lines.add(s)
         except OSError:
             pass
 
@@ -273,27 +294,36 @@ def run_doctor(
             else:
                 rel = f"~/.gemini/config/{rf.relative_to(home / '.gemini' / 'config')}"
                 gl_rule_names.add(rf.name)
+            display_rel = (
+                _redact_str(rel, "rule")
+                if redact and rf.name not in ("AGENTS.md", "GEMINI.md", "CLAUDE.md")
+                else rel
+            )
             rule_stats.append(
-                {"scope": scope, "file": rel, "bytes": len(text.encode("utf-8")), "estTokens": toks}
+                {"scope": scope, "file": display_rel, "bytes": len(text.encode("utf-8")), "estTokens": toks}
             )
             if toks > 2000:
                 findings.append(
                     {
                         "severity": "HIGH",
                         "area": "rules",
-                        "message": f"`{rel}` ({scope}) is ~{toks:,} tokens (always loaded every turn). Trim to < 1,000 tokens or move detail into on-demand skills.",
+                        "message": f"`{display_rel}` ({scope}) is ~{toks:,} tokens (always loaded every turn). Trim to < 1,000 tokens or move detail into on-demand skills.",
                     }
                 )
 
     duplicate_rule_names = sorted(ws_rule_names & gl_rule_names)
-    if duplicate_rule_names:
+    display_dups = [
+        _redact_str(n, "rule") if redact and n not in ("AGENTS.md", "GEMINI.md", "CLAUDE.md") else n
+        for n in duplicate_rule_names
+    ]
+    if display_dups:
         findings.append(
             {
                 "severity": "MEDIUM",
                 "area": "rules",
                 "message": (
                     f"Rule filename(s) exist in BOTH global `~/.gemini/config/` and workspace: "
-                    f"{', '.join(duplicate_rule_names)}. Check for duplicated or conflicting instructions."
+                    f"{', '.join(display_dups)}. Check for duplicated or conflicting instructions."
                 ),
             }
         )
@@ -336,6 +366,22 @@ def run_doctor(
     # 5. Audit MCP servers & estimated schema weight
     ws_mcp = _inspect_mcp_config(root / ".agents" / "mcp_config.json")
     gl_mcp = _inspect_mcp_config(home / ".gemini" / "config" / "mcp_config.json")
+    if ws_mcp["invalidJson"]:
+        findings.append(
+            {
+                "severity": "HIGH",
+                "area": "mcp",
+                "message": "Invalid JSON in workspace `.agents/mcp_config.json`. Fix syntax so MCP servers parse cleanly.",
+            }
+        )
+    if gl_mcp["invalidJson"]:
+        findings.append(
+            {
+                "severity": "HIGH",
+                "area": "mcp",
+                "message": "Invalid JSON in global `~/.gemini/config/mcp_config.json`. Fix syntax so MCP servers parse cleanly.",
+            }
+        )
     total_mcp_count = ws_mcp["count"] + gl_mcp["count"]
     est_mcp_runtime_toks = ws_mcp["estRuntimeSchemaTokens"] + gl_mcp["estRuntimeSchemaTokens"]
     if total_mcp_count >= 5:
@@ -404,7 +450,7 @@ def run_doctor(
         "categoryBreakdown": {
             "rulesTokens": total_rule_tokens,
             "rulesBudgetPct": rules_budget_pct,
-            "duplicateRuleNames": duplicate_rule_names,
+            "duplicateRuleNames": display_dups,
             "skillsMetadataTokens": total_skills_meta_toks,
             "skillsCount": total_skills_cnt,
             "mcpEstSchemaTokens": est_mcp_runtime_toks,
@@ -426,7 +472,7 @@ def run_doctor(
 def format_report(report: dict[str, Any]) -> str:
     cb = report["categoryBreakdown"]
     lines: list[str] = [
-        "# agy-trim Doctor Report (v0.4)",
+        "# agy-trim Doctor Report (v0.5)",
         f"- Workspace: `{report['workspace']}`",
         f"- Mode: {report['privacy']}",
     ]

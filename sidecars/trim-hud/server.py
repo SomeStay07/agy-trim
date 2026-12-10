@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Zero-dependency local read-only Sidecar HUD server for agy-trim v0.4.
+"""Zero-dependency local read-only Sidecar HUD server for agy-trim v0.5.
 
-Binds strictly to 127.0.0.1 (PORT env var or 48712 default).
-Reads `/tmp/agy-trim-hud-metrics.json` and parses exact model-reported tokens
-from the active `transcript.jsonl` (`input_tokens`, `cache_read_tokens`,
-`output_tokens`, `model`) to display:
+Binds strictly to 127.0.0.1 (`ANTIGRAVITY_SIDECAR_WEB_PORT`, `PORT`,
+`SIDECAR_PORT`, or `48712` default).
+Reads live metrics and cached exact model-reported tokens from `transcript.jsonl`
+(`input_tokens`, `cache_read_tokens`, `output_tokens`, `model`) to display:
 - Exact context window tokens + traffic light (<180k / 180k-235k / >=235k)
-- Exact last-step & warm session Prompt-Cache Hit Rate % + inline SVG trend
-- 10-turn AGY cache cycle + cache freshness timer + compaction/reset counters
-- Active loops/guards blocked count + verification evidence badge
+- Exact last-step & warm session Prompt-Cache Hit Rate % + DOM-safe SVG trend
+- Session turn count, active cache freshness timer, compaction & reset counters
+- Active loops/guards blocked count + verification evidence badge (PASS/FAIL/MASKED)
 """
 
 from __future__ import annotations
@@ -16,7 +16,6 @@ from __future__ import annotations
 import json
 import os
 import sys
-import tempfile
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -26,10 +25,12 @@ _PLUGIN_ROOT = str(Path(__file__).resolve().parent.parent.parent)
 if _PLUGIN_ROOT not in sys.path:
     sys.path.insert(0, _PLUGIN_ROOT)
 
+from core.config import load_config
 from core.state import resolve_hud_metrics_path
 from core.transcript import analyze_transcript
 
-HUD_METRICS_PATH = Path(resolve_hud_metrics_path())
+_DEFAULT_HUD_METRICS_PATH = Path(resolve_hud_metrics_path())
+HUD_METRICS_PATH = _DEFAULT_HUD_METRICS_PATH
 
 HTML_PAGE = """<!doctype html>
 <html lang="en">
@@ -76,7 +77,7 @@ HTML_PAGE = """<!doctype html>
   <div class="header">
     <span class="title">agy-trim HUD</span>
     <div class="pills">
-      <span class="pill mono" id="model-pill">—</span>
+      <span class="pill mono" id="model-pill">-</span>
       <span class="pill" id="zone-pill">IDLE</span>
     </div>
   </div>
@@ -89,13 +90,13 @@ HTML_PAGE = """<!doctype html>
     </div>
     <div class="card">
       <div class="label">Prompt Cache Hit Rate</div>
-      <div class="value" id="cache-hit-val">—</div>
-      <div class="sub" id="cache-hit-sub">Warm avg: — · Resets: 0</div>
+      <div class="value" id="cache-hit-val">-</div>
+      <div class="sub" id="cache-hit-sub">Warm avg: - | Resets: 0</div>
     </div>
     <div class="card">
-      <div class="label">10-Turn Cycle &amp; TTL</div>
-      <div class="value" id="turn-val">0 / 10</div>
-      <div class="sub" id="cache-ttl">Freshness: —</div>
+      <div class="label">Turn &amp; Cache Freshness</div>
+      <div class="value" id="turn-val">Turn 0</div>
+      <div class="sub" id="cache-ttl">Freshness: -</div>
     </div>
     <div class="card full">
       <div class="label">Recent Steps (Cached vs Fresh Tokens)</div>
@@ -109,7 +110,7 @@ HTML_PAGE = """<!doctype html>
     <div class="card">
       <div class="label">Loops / Guards Blocked</div>
       <div class="value" id="blocked-val">0</div>
-      <div class="sub" id="verify-val">Verify: —</div>
+      <div class="sub" id="verify-val">Verify: -</div>
     </div>
     <div class="card">
       <div class="label">Session Totals</div>
@@ -122,34 +123,71 @@ HTML_PAGE = """<!doctype html>
     </div>
   </div>
 <script>
+const SVG_NS = 'http://www.w3.org/2000/svg';
 function renderTrend(trend) {
   const svg = document.getElementById('trend-svg');
-  if (!trend || !trend.length) {
-    svg.innerHTML = '<text x="0" y="28" fill="#64748b" font-size="11">No planner steps recorded yet</text>';
+  while (svg.firstChild) svg.removeChild(svg.firstChild);
+  if (!Array.isArray(trend) || !trend.length) {
+    const t = document.createElementNS(SVG_NS, 'text');
+    t.setAttribute('x', '0');
+    t.setAttribute('y', '28');
+    t.setAttribute('fill', '#64748b');
+    t.setAttribute('font-size', '11');
+    t.textContent = 'No planner steps recorded yet';
+    svg.appendChild(t);
     return;
   }
-  const maxTot = Math.max(...trend.map(s => s.total || 1), 1);
-  const w = 240 / trend.length;
-  let html = '';
-  trend.forEach((s, i) => {
+  const safe = trend.map(s => ({
+    cached: Math.max(0, Number(s && s.cached) || 0),
+    fresh: Math.max(0, Number(s && s.fresh) || 0),
+    total: Math.max(1, Number(s && s.total) || 1),
+  }));
+  const maxTot = Math.max(...safe.map(s => s.total), 1);
+  const w = 240 / safe.length;
+  safe.forEach((s, i) => {
     const x = (i * w + 2).toFixed(1);
     const bw = Math.max(4, w - 4).toFixed(1);
-    const ch = Math.round(((s.cached || 0) / maxTot) * 44);
-    const fh = Math.max(s.fresh > 0 ? 2 : 0, Math.round(((s.fresh || 0) / maxTot) * 44));
+    const ch = Math.round((s.cached / maxTot) * 44);
+    const fh = Math.max(s.fresh > 0 ? 2 : 0, Math.round((s.fresh / maxTot) * 44));
     const cy = 46 - ch;
     const fy = Math.max(2, cy - fh);
-    html += `<rect x="${x}" y="${cy}" width="${bw}" height="${ch}" rx="2" fill="#38bdf8" opacity="0.85"><title>Step ${i+1}: ${(s.cached||0).toLocaleString()} cached / ${(s.fresh||0).toLocaleString()} fresh</title></rect>`;
-    html += `<rect x="${x}" y="${fy}" width="${bw}" height="${Math.min(fh, cy - fy)}" rx="2" fill="#eab308"><title>Step ${i+1}: ${(s.fresh||0).toLocaleString()} fresh</title></rect>`;
+
+    const rCached = document.createElementNS(SVG_NS, 'rect');
+    rCached.setAttribute('x', x);
+    rCached.setAttribute('y', String(cy));
+    rCached.setAttribute('width', bw);
+    rCached.setAttribute('height', String(ch));
+    rCached.setAttribute('rx', '2');
+    rCached.setAttribute('fill', '#38bdf8');
+    rCached.setAttribute('opacity', '0.85');
+    const tc = document.createElementNS(SVG_NS, 'title');
+    tc.textContent = `Step ${i + 1}: ${s.cached.toLocaleString()} cached / ${s.fresh.toLocaleString()} fresh`;
+    rCached.appendChild(tc);
+    svg.appendChild(rCached);
+
+    const rFresh = document.createElementNS(SVG_NS, 'rect');
+    rFresh.setAttribute('x', x);
+    rFresh.setAttribute('y', String(fy));
+    rFresh.setAttribute('width', bw);
+    rFresh.setAttribute('height', String(Math.max(0, Math.min(fh, cy - fy))));
+    rFresh.setAttribute('rx', '2');
+    rFresh.setAttribute('fill', '#eab308');
+    const tf = document.createElementNS(SVG_NS, 'title');
+    tf.textContent = `Step ${i + 1}: ${s.fresh.toLocaleString()} fresh`;
+    rFresh.appendChild(tf);
+    svg.appendChild(rFresh);
   });
-  svg.innerHTML = html;
 }
 async function refresh() {
   try {
     const r = await fetch('/api/metrics');
+    if (!r.ok) return;
     const d = await r.json();
-    const toks = d.currentContextTokens || d.estTranscriptTokens || 0;
-    const zone = toks >= 235000 ? 'red' : (toks >= 180000 ? 'yellow' : 'green');
-    const pct = Math.min(100, Math.round((toks / 250000) * 100));
+    const toks = Number(d.currentContextTokens || d.estTranscriptTokens || 0) || 0;
+    const warnAt = Number(d.contextWarnTokens || 180000) || 180000;
+    const critAt = Number(d.contextCriticalTokens || 235000) || 235000;
+    const zone = toks >= critAt ? 'red' : (toks >= warnAt ? 'yellow' : 'green');
+    const pct = Math.min(100, Math.round((toks / Math.max(critAt + 15000, 250000)) * 100));
     document.getElementById('tokens-label').textContent = d.exactTokens ? 'Context Window (Exact)' : 'Context Window (Estimate)';
     document.getElementById('tokens-val').textContent = toks.toLocaleString() + ' tok';
     const bar = document.getElementById('tokens-bar');
@@ -160,31 +198,33 @@ async function refresh() {
     pill.className = 'pill ' + zone;
     document.getElementById('model-pill').textContent = d.model || d.activeModel || 'idle';
     document.getElementById('tokens-hint').textContent =
-      zone === 'red' ? 'Near ~240k+ auto-compaction cliff. Run trim-handoff or /compact after commit.' :
+      zone === 'red' ? 'Near auto-compaction cliff. Run trim-handoff or /compact after commit.' :
       zone === 'yellow' ? 'Ride hot prompt cache in same files; /compact after next clean commit.' :
       'Healthy context budget (0 network requests).';
     const hit = d.lastCacheHitPct;
-    document.getElementById('cache-hit-val').textContent = typeof hit === 'number' ? hit.toFixed(1) + '%' : '—';
+    document.getElementById('cache-hit-val').textContent = typeof hit === 'number' ? hit.toFixed(1) + '%' : '-';
     const warm = d.warmCacheHitPct;
     document.getElementById('cache-hit-sub').textContent =
-      'Warm avg: ' + (typeof warm === 'number' ? warm.toFixed(1) + '%' : '—') + ' · Resets: ' + (d.cacheResets || 0);
-    const turn = d.turnNumber || 0;
-    const cycle = turn === 0 ? 0 : ((turn - 1) % 10) + 1;
-    document.getElementById('turn-val').textContent = cycle + ' / 10 (T' + turn + ')';
+      'Warm avg: ' + (typeof warm === 'number' ? warm.toFixed(1) + '%' : '-') + ' | Resets: ' + (Number(d.cacheResets) || 0);
+    const turn = Number(d.turnNumber) || 0;
+    document.getElementById('turn-val').textContent = 'Turn ' + turn;
     const age = d.cacheAgeSeconds;
-    let ttl = '—';
+    let ttl = '-';
     if (typeof age === 'number' && age >= 0) {
       const m = Math.floor(age / 60), s = Math.floor(age % 60);
       const st = age < 300 ? 'HOT (<5m)' : (age < 3600 ? 'WARM (<1h)' : 'COLD (>1h)');
-      ttl = st + ' · ' + m + 'm ' + s + 's ago';
+      ttl = st + ' | ' + m + 'm ' + s + 's ago';
     }
     document.getElementById('cache-ttl').textContent = ttl;
-    document.getElementById('compactions-val').textContent = 'Compactions: ' + (d.compactions || 0);
-    document.getElementById('blocked-val').textContent = String(d.blockedCount || 0);
+    document.getElementById('compactions-val').textContent = 'Compactions: ' + (Number(d.compactions) || 0);
+    document.getElementById('blocked-val').textContent = String(Number(d.blockedCount) || 0);
     document.getElementById('verify-val').textContent =
-      d.lastVerifyPassed ? 'Verify: PASS' : (d.lastVerifyMasked ? 'Verify: MASKED PIPE' : (d.codeMutated ? 'Verify: PENDING' : 'Verify: clean'));
-    document.getElementById('steps-val').textContent = (d.plannerSteps || 0) + ' steps';
-    document.getElementById('out-tok-val').textContent = 'Output: ' + (d.totalOutputTokens || 0).toLocaleString() + ' tok';
+      d.lastVerifyPassed ? 'Verify: PASS' :
+      (d.lastVerifyMasked ? 'Verify: MASKED PIPE' :
+      (d.lastVerifyFailed ? 'Verify: FAIL' :
+      (d.codeMutated ? 'Verify: PENDING' : 'Verify: clean')));
+    document.getElementById('steps-val').textContent = (Number(d.plannerSteps) || 0) + ' steps';
+    document.getElementById('out-tok-val').textContent = 'Output: ' + (Number(d.totalOutputTokens) || 0).toLocaleString() + ' tok';
     document.getElementById('last-block').textContent =
       d.lastBlockReason || 'No blocks recorded yet (100% local & read-only).';
     renderTrend(d.recentTrend || []);
@@ -198,11 +238,19 @@ setInterval(refresh, 2500);
 """
 
 
+def _active_metrics_path() -> Path:
+    if HUD_METRICS_PATH != _DEFAULT_HUD_METRICS_PATH:
+        return HUD_METRICS_PATH
+    return Path(resolve_hud_metrics_path())
+
+
 def read_live_metrics() -> dict[str, Any]:
     data: dict[str, Any] = {
         "exactTokens": False,
         "currentContextTokens": 0,
         "estTranscriptTokens": 0,
+        "contextWarnTokens": 180000,
+        "contextCriticalTokens": 235000,
         "lastCacheHitPct": None,
         "warmCacheHitPct": None,
         "plannerSteps": 0,
@@ -215,17 +263,32 @@ def read_live_metrics() -> dict[str, Any]:
         "blockedCount": 0,
         "lastBlockReason": "",
         "lastVerifyPassed": False,
+        "lastVerifyFailed": False,
         "lastVerifyMasked": False,
         "codeMutated": False,
         "cacheAgeSeconds": None,
     }
-    if HUD_METRICS_PATH.is_file():
+    metrics_path = _active_metrics_path()
+    if metrics_path.is_file():
         try:
-            loaded = json.loads(HUD_METRICS_PATH.read_text(encoding="utf-8"))
+            loaded = json.loads(metrics_path.read_text(encoding="utf-8"))
             if isinstance(loaded, dict):
                 data.update(loaded)
         except (OSError, json.JSONDecodeError):
             pass
+
+    workspace = str(data.get("workspace") or "")
+    if workspace:
+        h_cfg = load_config(workspace).get("handoff")
+        if isinstance(h_cfg, dict):
+            try:
+                data["contextWarnTokens"] = int(h_cfg.get("contextWarnTokens", 180000))
+            except (ValueError, TypeError):
+                pass
+            try:
+                data["contextCriticalTokens"] = int(h_cfg.get("contextCriticalTokens", 235000))
+            except (ValueError, TypeError):
+                pass
 
     t_path = str(data.get("transcriptPath") or "")
     if t_path:
@@ -244,37 +307,66 @@ def read_live_metrics() -> dict[str, Any]:
                 data["model"] = analysis["model"]
             data["recentTrend"] = analysis["recentTrend"]
 
-    last_turn = float(data.get("lastTurnEpoch") or 0.0)
-    if last_turn > 0:
-        data["cacheAgeSeconds"] = max(0.0, time.time() - last_turn)
+    last_activity = float(data.get("lastEventEpoch") or data.get("lastTurnEpoch") or 0.0)
+    if last_activity > 0:
+        data["cacheAgeSeconds"] = max(0.0, time.time() - last_activity)
     return data
+
+
+def _resolve_port() -> int:
+    for var in ("ANTIGRAVITY_SIDECAR_WEB_PORT", "PORT", "SIDECAR_PORT"):
+        raw = os.environ.get(var)
+        if raw and raw.strip().isdigit():
+            return int(raw.strip())
+    return 48712
 
 
 class HudHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:
         return
 
+    def _is_allowed_host(self) -> bool:
+        host = (self.headers.get("Host") or "").split(":", 1)[0].strip().lower()
+        return host in ("", "127.0.0.1", "localhost", "[::1]")
+
     def do_GET(self) -> None:
-        if self.path.startswith("/api/metrics"):
+        if not self._is_allowed_host():
+            self.send_response(403)
+            self.end_headers()
+            return
+
+        path = self.path.split("?", 1)[0]
+        if path == "/api/metrics":
             body = json.dumps(read_live_metrics()).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
             return
 
-        body = HTML_PAGE.encode("utf-8")
-        self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
+        if path in ("/", "/index.html"):
+            body = HTML_PAGE.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:",
+            )
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+
+        self.send_response(404)
         self.end_headers()
-        self.wfile.write(body)
 
 
 def main() -> int:
-    port = int(os.environ.get("PORT") or os.environ.get("SIDECAR_PORT") or "48712")
+    port = _resolve_port()
     server = ThreadingHTTPServer(("127.0.0.1", port), HudHandler)
     try:
         server.serve_forever()
