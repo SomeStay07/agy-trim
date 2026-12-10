@@ -20,7 +20,8 @@ from core.doctor import run_doctor
 from core.guardrails import evaluate_guardrails
 from core.handoff import handle_pre_invocation, handle_session_start
 from core.state import clear_parent_subagent_spawn, default_state
-from core.verification import evaluate_stop_gate, record_verification_event
+from core.transcript import analyze_transcript, read_latest_usage
+from core.verification import evaluate_stop_gate, is_masked_verify_command, record_verification_event
 
 
 def _init_git_repo(path: Path) -> None:
@@ -99,6 +100,63 @@ class TestGuardrails(unittest.TestCase):
         self.assertEqual(
             evaluate_guardrails("define_subagent", {"Name": "nested", "EnableSubagentTools": True}, DEFAULT_CONFIG).decision,
             "force_ask",
+        )
+
+    def test_large_file_and_lockfile_unbounded_read_shield(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Lockfile without bounds -> deny
+            res_lock = evaluate_guardrails("read_file", {"Path": str(root / "package-lock.json")}, DEFAULT_CONFIG, cwd=tmp)
+            self.assertEqual(res_lock.decision, "deny")
+            # Lockfile WITH StartLine/EndLine -> allow
+            res_lock_bounded = evaluate_guardrails(
+                "read_file", {"Path": str(root / "package-lock.json"), "StartLine": 1, "EndLine": 50}, DEFAULT_CONFIG, cwd=tmp
+            )
+            self.assertEqual(res_lock_bounded.decision, "allow")
+
+            # Huge >200KB log file without bounds -> deny; bounded -> allow
+            huge = root / "server.log"
+            huge.write_text("x" * 250_000, encoding="utf-8")
+            self.assertEqual(evaluate_guardrails("read_file", {"Path": str(huge)}, DEFAULT_CONFIG, cwd=tmp).decision, "deny")
+            self.assertEqual(
+                evaluate_guardrails("read_file", {"Path": str(huge), "StartLine": 1, "EndLine": 100}, DEFAULT_CONFIG, cwd=tmp).decision,
+                "allow",
+            )
+
+    def test_anti_test_tampering_integrity_guard(self) -> None:
+        # Adding @pytest.mark.skip in a test file -> force_ask
+        res_skip = evaluate_guardrails(
+            "edit_file",
+            {
+                "Path": "tests/test_auth.py",
+                "Target": "def test_login():\n    assert login()",
+                "Replacement": "@pytest.mark.skip\ndef test_login():\n    assert login()",
+            },
+            DEFAULT_CONFIG,
+        )
+        self.assertEqual(res_skip.decision, "force_ask")
+
+        # Same text in non-test file -> allow
+        res_non_test = evaluate_guardrails(
+            "edit_file",
+            {"Path": "src/parser.py", "Target": "x = 1", "Replacement": "items.skip(1)"},
+            DEFAULT_CONFIG,
+        )
+        self.assertEqual(res_non_test.decision, "allow")
+
+        # Removing assertions while tests are failing -> force_ask; when passing -> allow
+        edit_drop_assert = {
+            "Path": "tests/test_auth.py",
+            "Target": "assert a == 1\nassert b == 2",
+            "Replacement": "assert a == 1",
+        }
+        self.assertEqual(
+            evaluate_guardrails("edit_file", edit_drop_assert, DEFAULT_CONFIG, tests_failing=True).decision,
+            "force_ask",
+        )
+        self.assertEqual(
+            evaluate_guardrails("edit_file", edit_drop_assert, DEFAULT_CONFIG, tests_failing=False).decision,
+            "allow",
         )
 
 
@@ -345,6 +403,59 @@ class TestVerificationAndHandoff(unittest.TestCase):
             (sub / "package.json").write_text(json.dumps({"scripts": {"test": "vitest run"}}), encoding="utf-8")
             cmds = get_recommended_verify_commands(root, mutated_files=["apps/web/src/index.ts"])
             self.assertEqual(cmds, ["(cd apps/web && npm test)"])
+
+    def test_masked_verify_pipes_rejected_until_direct_run(self) -> None:
+        self.assertTrue(is_masked_verify_command("pytest || true"))
+        self.assertTrue(is_masked_verify_command("pytest | tail -n 20"))
+        self.assertFalse(is_masked_verify_command("set -o pipefail && pytest | tail -n 20"))
+        self.assertFalse(is_masked_verify_command("pytest -q"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _init_git_repo(root)
+            (root / "pyproject.toml").write_text("[tool.pytest.ini_options]\n", encoding="utf-8")
+            (root / "app.py").write_text("x = 1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, capture_output=True, check=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, capture_output=True, check=True)
+
+            (root / "app.py").write_text("x = 2\n", encoding="utf-8")
+            state = default_state()
+            record_verification_event("edit_file", {"Path": str(root / "app.py")}, "", str(root), state, DEFAULT_CONFIG)
+            # Masked pipe exit 0 must NOT count as passing verification
+            record_verification_event("run_command", {"CommandLine": "pytest | tail -n 5"}, "", str(root), state, DEFAULT_CONFIG)
+            self.assertFalse(state["lastVerifyPassed"])
+            self.assertTrue(state["lastVerifyMasked"])
+
+            dec = evaluate_stop_gate(str(root), "NO_TOOL_CALL", True, False, state, DEFAULT_CONFIG)
+            self.assertTrue(dec.should_continue)
+            self.assertIn("masked", dec.reason.lower())
+
+    def test_exact_transcript_telemetry_and_compaction_detection(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp) / "transcript.jsonl"
+            lines = [
+                json.dumps({"type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high", "input_tokens": 12000, "cache_read_tokens": 0, "output_tokens": 200}),
+                json.dumps({"type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high", "input_tokens": 4000, "cache_read_tokens": 36000, "output_tokens": 300}),
+                json.dumps({"type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high", "input_tokens": 5000, "cache_read_tokens": 95000, "output_tokens": 400}),
+                # Compaction drop (100k -> 30k) + cache reset (cr==0)
+                json.dumps({"type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high", "input_tokens": 30000, "cache_read_tokens": 0, "output_tokens": 250}),
+                json.dumps({"type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high", "input_tokens": 2000, "cache_read_tokens": 38000, "output_tokens": 150}),
+            ]
+            tpath.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+            latest = read_latest_usage(str(tpath))
+            self.assertTrue(latest["exact"])
+            self.assertEqual(latest["contextTokens"], 40000)
+            self.assertEqual(latest["lastCacheHitPct"], 95.0)
+            self.assertEqual(latest["model"], "gemini-4-neon-high")
+
+            full = analyze_transcript(str(tpath))
+            self.assertEqual(full["peakContextTokens"], 100000)
+            self.assertEqual(full["currentContextTokens"], 40000)
+            self.assertEqual(full["compactions"], 1)
+            self.assertEqual(full["cacheResets"], 1)
+            self.assertEqual(full["plannerSteps"], 5)
+            self.assertEqual(len(full["recentTrend"]), 5)
 
 
 if __name__ == "__main__":

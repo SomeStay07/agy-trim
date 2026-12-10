@@ -1,22 +1,22 @@
-"""Atomic per-conversation state & workspace subagent-depth tracker.
+"""Atomic per-conversation state & workspace subagent-depth tracker (v0.4).
 
-Stores lightweight JSON state in `<artifactDirectoryPath>/scratch/` (preferred)
-or `<tmp>/agy-trim-state/` as a safe fallback, plus a shared HUD metrics snapshot.
+Uses lightweight `os.path` operations to keep hook startup latency minimal.
 """
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
-import tempfile
 import time
-from pathlib import Path
 from typing import Any
 
 _SAFE_ID_RE = re.compile(r"[^a-zA-Z0-9._-]+")
-_SUBAGENT_TTL_SECONDS = 900.0  # 15 minutes
+_SUBAGENT_TTL_SECONDS = 900.0
+
+
+def _tmp_root() -> str:
+    return os.environ.get("TMPDIR") or os.environ.get("TEMP") or os.environ.get("TMP") or "/tmp"
 
 
 def _safe_id(conversation_id: str) -> str:
@@ -28,35 +28,44 @@ def resolve_state_path(
     conversation_id: str,
     artifact_dir: str | None = None,
     plugin_data_dir: str | None = None,
-) -> Path:
+) -> str:
     filename = f".agy_trim_state_{_safe_id(conversation_id)}.json"
     if artifact_dir:
-        base = Path(artifact_dir) / "scratch"
+        base = os.path.join(artifact_dir, "scratch")
     elif plugin_data_dir:
-        base = Path(plugin_data_dir) / "state"
+        base = os.path.join(plugin_data_dir, "state")
     else:
-        base = Path(tempfile.gettempdir()) / "agy-trim-state"
-    return base / filename
+        base = os.path.join(_tmp_root(), "agy-trim-state")
+    return os.path.join(base, filename)
 
 
-def resolve_workspace_tracker_path(workspace: str, plugin_data_dir: str | None = None) -> Path:
+def resolve_workspace_tracker_path(workspace: str, plugin_data_dir: str | None = None) -> str:
+    import hashlib
+
     ws_hash = hashlib.sha256((workspace or "default").encode("utf-8", errors="ignore")).hexdigest()[:12]
-    base = Path(plugin_data_dir) / "ws" if plugin_data_dir else Path(tempfile.gettempdir()) / "agy-trim-ws"
-    return base / f"active_subagents_{ws_hash}.json"
+    base = (
+        os.path.join(plugin_data_dir, "ws")
+        if plugin_data_dir
+        else os.path.join(_tmp_root(), "agy-trim-ws")
+    )
+    return os.path.join(base, f"active_subagents_{ws_hash}.json")
 
 
-def resolve_hud_metrics_path() -> Path:
-    return Path(tempfile.gettempdir()) / "agy-trim-hud-metrics.json"
+def resolve_hud_metrics_path() -> str:
+    return os.path.join(_tmp_root(), "agy-trim-hud-metrics.json")
 
 
 def default_state() -> dict[str, Any]:
     return {
         "initialGitHead": "",
         "lastSeenGitHead": "",
+        "initialDirtyFiles": [],
         "codeMutated": False,
         "mutatedSinceVerify": False,
         "mutatedFiles": [],
         "lastVerifyPassed": False,
+        "lastVerifyFailed": False,
+        "lastVerifyMasked": False,
         "lastVerifyCmd": "",
         "stopContinueCount": 0,
         "warnedBuckets": [],
@@ -73,15 +82,19 @@ def default_state() -> dict[str, Any]:
         "lastEventEpoch": 0.0,
         "lastTurnEpoch": 0.0,
         "estTranscriptTokens": 0,
+        "lastCacheHitPct": None,
+        "activeModel": "",
     }
 
 
-def load_state(path: Path) -> dict[str, Any]:
+def load_state(path: str | os.PathLike[str]) -> dict[str, Any]:
     state = default_state()
-    if not path.is_file():
+    fpath = os.fspath(path)
+    if not os.path.isfile(fpath):
         return state
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        with open(fpath, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
         if isinstance(data, dict):
             state.update(data)
     except (OSError, json.JSONDecodeError):
@@ -89,12 +102,14 @@ def load_state(path: Path) -> dict[str, Any]:
     return state
 
 
-def save_state(path: Path, state: dict[str, Any]) -> None:
+def save_state(path: str | os.PathLike[str], state: dict[str, Any]) -> None:
+    fpath = os.fspath(path)
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = path.with_suffix(f".tmp.{os.getpid()}")
-        tmp_path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp_path, path)
+        os.makedirs(os.path.dirname(fpath), exist_ok=True)
+        tmp_path = f"{fpath}.tmp.{os.getpid()}"
+        with open(tmp_path, "w", encoding="utf-8") as fh:
+            json.dump(state, fh, ensure_ascii=False)
+        os.replace(tmp_path, fpath)
     except OSError:
         pass
 
@@ -105,7 +120,7 @@ def publish_hud_metrics(
     transcript_path: str,
     state: dict[str, Any],
 ) -> None:
-    """Write a compact read-only telemetry snapshot for the optional Sidecar HUD."""
+    """Write a compact read-only telemetry snapshot for the Sidecar HUD."""
     try:
         hud_path = resolve_hud_metrics_path()
         snapshot = {
@@ -116,14 +131,18 @@ def publish_hud_metrics(
             "turnNumber": int(state.get("turnNumber", 0)),
             "lastTurnEpoch": float(state.get("lastTurnEpoch", 0.0)),
             "estTranscriptTokens": int(state.get("estTranscriptTokens", 0)),
+            "lastCacheHitPct": state.get("lastCacheHitPct"),
+            "activeModel": str(state.get("activeModel") or ""),
             "blockedCount": int(state.get("blockedCount", 0)),
             "lastBlockReason": str(state.get("lastBlockReason", ""))[:200],
             "lastVerifyPassed": bool(state.get("lastVerifyPassed", False)),
+            "lastVerifyMasked": bool(state.get("lastVerifyMasked", False)),
             "lastVerifyCmd": str(state.get("lastVerifyCmd", ""))[:120],
             "codeMutated": bool(state.get("codeMutated", False)),
         }
-        tmp_path = hud_path.with_suffix(f".tmp.{os.getpid()}")
-        tmp_path.write_text(json.dumps(snapshot, ensure_ascii=False), encoding="utf-8")
+        tmp_path = f"{hud_path}.tmp.{os.getpid()}"
+        with open(tmp_path, "w", encoding="utf-8") as fh:
+            json.dump(snapshot, fh, ensure_ascii=False)
         os.replace(tmp_path, hud_path)
     except OSError:
         pass
@@ -135,15 +154,15 @@ def record_parent_subagent_spawn(
     plugin_data_dir: str | None = None,
     now_epoch: float | None = None,
 ) -> None:
-    """Record that `conversation_id` launched a subagent in `workspace`."""
     if not workspace or not conversation_id:
         return
     now = now_epoch if now_epoch is not None else time.time()
     tracker = resolve_workspace_tracker_path(workspace, plugin_data_dir)
     data: dict[str, float] = {}
-    if tracker.is_file():
+    if os.path.isfile(tracker):
         try:
-            raw = json.loads(tracker.read_text(encoding="utf-8"))
+            with open(tracker, "r", encoding="utf-8") as fh:
+                raw = json.load(fh)
             if isinstance(raw, dict):
                 data = {
                     k: float(v)
@@ -164,10 +183,11 @@ def clear_parent_subagent_spawn(
     if not workspace or not conversation_id:
         return
     tracker = resolve_workspace_tracker_path(workspace, plugin_data_dir)
-    if not tracker.is_file():
+    if not os.path.isfile(tracker):
         return
     try:
-        raw = json.loads(tracker.read_text(encoding="utf-8"))
+        with open(tracker, "r", encoding="utf-8") as fh:
+            raw = json.load(fh)
         if isinstance(raw, dict) and conversation_id in raw:
             raw.pop(conversation_id, None)
             save_state(tracker, raw)
@@ -181,15 +201,15 @@ def has_other_active_parent(
     plugin_data_dir: str | None = None,
     now_epoch: float | None = None,
 ) -> bool:
-    """Return True if a *different* conversation in `workspace` recently spawned a subagent."""
     if not workspace or not conversation_id:
         return False
     now = now_epoch if now_epoch is not None else time.time()
     tracker = resolve_workspace_tracker_path(workspace, plugin_data_dir)
-    if not tracker.is_file():
+    if not os.path.isfile(tracker):
         return False
     try:
-        raw = json.loads(tracker.read_text(encoding="utf-8"))
+        with open(tracker, "r", encoding="utf-8") as fh:
+            raw = json.load(fh)
         if not isinstance(raw, dict):
             return False
         for cid, ts in raw.items():

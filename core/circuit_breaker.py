@@ -12,10 +12,8 @@ Detects and interrupts runaway token-burning patterns without self-resetting hol
 
 from __future__ import annotations
 
-import hashlib
 import re
 import time
-from dataclasses import dataclass
 from typing import Any
 
 from core.guardrails import (
@@ -55,10 +53,12 @@ TEST_RUNNER_CMD_RE = re.compile(
 _WS_RE = re.compile(r"\s+")
 
 
-@dataclass(frozen=True)
 class BreakerDecision:
-    tripped: bool
-    reason: str = ""
+    __slots__ = ("tripped", "reason")
+
+    def __init__(self, tripped: bool, reason: str = "") -> None:
+        self.tripped = tripped
+        self.reason = reason
 
 
 def _norm_cmd(cmd: str) -> str:
@@ -81,6 +81,8 @@ def _subagent_dedup_key(tool_args: dict[str, Any]) -> str:
     prompt = str(tool_args.get("Prompt") or tool_args.get("prompt") or tool_args.get("brief") or "").strip()
     if not role and not prompt:
         return ""
+    import hashlib
+
     p_hash = hashlib.sha256(_WS_RE.sub(" ", prompt.lower()).encode("utf-8", errors="ignore")).hexdigest()[:8]
     return f"{tname}:{role}:{p_hash}"
 

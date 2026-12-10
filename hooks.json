@@ -3,14 +3,14 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": "python3 adapters/agy.py session_start",
+        "command": "python3 -S adapters/agy.py session_start",
         "timeout": 5
       }
     ],
     "PreInvocation": [
       {
         "type": "command",
-        "command": "python3 adapters/agy.py pre_invocation",
+        "command": "python3 -S adapters/agy.py pre_invocation",
         "timeout": 5
       }
     ],
@@ -20,7 +20,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 adapters/agy.py pre_tool_use",
+            "command": "python3 -S adapters/agy.py pre_tool_use",
             "timeout": 5
           }
         ]
@@ -32,7 +32,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 adapters/agy.py post_tool_use",
+            "command": "python3 -S adapters/agy.py post_tool_use",
             "timeout": 5
           }
         ]
@@ -41,7 +41,7 @@
     "Stop": [
       {
         "type": "command",
-        "command": "python3 adapters/agy.py stop",
+        "command": "python3 -S adapters/agy.py stop",
         "timeout": 5
       }
     ]

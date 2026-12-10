@@ -1,29 +1,19 @@
 #!/usr/bin/env python3
-"""Gemini CLI lifecycle hook adapter for agy-trim v0.3."""
+"""Gemini CLI lifecycle hook adapter for agy-trim v0.4 (lazy imports + fast path)."""
 
 from __future__ import annotations
 
 import json
 import os
 import sys
-from pathlib import Path
 from typing import Any
 
-_PLUGIN_ROOT = Path(__file__).resolve().parent.parent
-if str(_PLUGIN_ROOT) not in sys.path:
-    sys.path.insert(0, str(_PLUGIN_ROOT))
+_PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _PLUGIN_ROOT not in sys.path:
+    sys.path.insert(0, _PLUGIN_ROOT)
 
-from core.circuit_breaker import check_pre_tool, record_post_tool
 from core.config import load_config
-from core.guardrails import evaluate_guardrails
-from core.handoff import handle_pre_invocation, handle_session_start
-from core.state import (
-    clear_parent_subagent_spawn,
-    load_state,
-    resolve_state_path,
-    save_state,
-)
-from core.verification import evaluate_stop_gate, record_verification_event
+from core.state import load_state, resolve_state_path, save_state
 
 
 def _pick_workspace(payload: dict[str, Any]) -> str:
@@ -62,32 +52,22 @@ def process_event(event: str, payload: dict[str, Any]) -> dict[str, Any]:
     state_path = resolve_state_path(session_id)
     state = load_state(state_path)
 
-    if event == "session_start":
-        msgs = handle_session_start(workspace, state, cfg)
-        save_state(state_path, state)
-        if msgs:
-            return {"systemMessage": "\n\n".join(msgs)}
-        return {}
-
-    if event == "before_agent":
-        msgs = handle_pre_invocation(
-            workspace,
-            0,
-            state,
-            cfg,
-            transcript_path=transcript_path,
-        )
-        save_state(state_path, state)
-        if msgs:
-            return {"systemMessage": "\n\n".join(msgs)}
-        return {}
-
     if event == "before_tool":
+        from core.circuit_breaker import check_pre_tool
+        from core.guardrails import evaluate_guardrails
+
         tool_name = str(payload.get("tool_name") or "")
         tool_args = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
 
         parent_model = str(payload.get("model") or payload.get("modelName") or "")
-        g_dec = evaluate_guardrails(tool_name, tool_args, cfg, parent_model=parent_model)
+        g_dec = evaluate_guardrails(
+            tool_name,
+            tool_args,
+            cfg,
+            parent_model=parent_model,
+            cwd=workspace,
+            tests_failing=bool(state.get("lastVerifyFailed", False)),
+        )
         if g_dec.decision != "allow":
             state["blockedCount"] = int(state.get("blockedCount", 0)) + 1
             state["lastBlockReason"] = g_dec.reason[:200]
@@ -111,6 +91,9 @@ def process_event(event: str, payload: dict[str, Any]) -> dict[str, Any]:
         return {"decision": "allow"}
 
     if event == "after_tool":
+        from core.circuit_breaker import record_post_tool
+        from core.verification import record_verification_event
+
         tool_name = str(payload.get("tool_name") or "")
         tool_args = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
         error = _extract_error(payload)
@@ -127,7 +110,34 @@ def process_event(event: str, payload: dict[str, Any]) -> dict[str, Any]:
         save_state(state_path, state)
         return {}
 
+    if event == "before_agent":
+        from core.handoff import handle_pre_invocation
+
+        msgs = handle_pre_invocation(
+            workspace,
+            0,
+            state,
+            cfg,
+            transcript_path=transcript_path,
+        )
+        save_state(state_path, state)
+        if msgs:
+            return {"systemMessage": "\n\n".join(msgs)}
+        return {}
+
+    if event == "session_start":
+        from core.handoff import handle_session_start
+
+        msgs = handle_session_start(workspace, state, cfg)
+        save_state(state_path, state)
+        if msgs:
+            return {"systemMessage": "\n\n".join(msgs)}
+        return {}
+
     if event == "after_agent":
+        from core.state import clear_parent_subagent_spawn
+        from core.verification import evaluate_stop_gate
+
         clear_parent_subagent_spawn(workspace, session_id)
         continuation_active = bool(payload.get("stop_hook_active", False))
         decision = evaluate_stop_gate(

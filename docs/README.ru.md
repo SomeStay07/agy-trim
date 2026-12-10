@@ -34,13 +34,13 @@ git clone https://github.com/SomeStay07/agy-trim
 gemini extensions link ./agy-trim/gemini-cli
 ```
 
-## Что делают хуки и HUD
+## Что делают хуки и HUD (v0.4)
 
-- **Sidecar HUD (`127.0.0.1`, read-only):** показывает реальный размер `transcriptPath` (зелёный <180k, жёлтый 180k-235k, красный >=235k), позицию в 10-ходовом цикле кэша AGY, возраст кэша (`HOT <5m`, `WARM <1h`, `COLD >1h`) и счётчик заблокированных циклов.
+- **Sidecar HUD (`127.0.0.1`, read-only):** читает точные поля модели (`input_tokens`, `cache_read_tokens`, `output_tokens`, `model`) из `transcript.jsonl`, показывает реальный контекст (зелёный <180k, жёлтый 180k-235k, красный >=235k), точный Prompt-Cache Hit Rate %, встроенный SVG-график cached vs fresh токенов за 12 шагов, счётчик компакций и заблокированных циклов.
 - **Защита от рекурсивных субагентов (`/boost`):** блокирует спавн вложенных субагентов в том же воркспейсе, запрашивает подтверждение на `define_subagent(EnableSubagentTools=true)`, ограничивает спавн 3 разами за ход и ловит точные дубли `(роль + промпт)`.
-- **Circuit Breaker:** останавливает на 1-м повторе невосстановимые ошибки авторизации (`exit status 41`, не ломая юнит-тесты с моком `401`), а также 3x одинаковые падения команд/правок и 4x повторные чтения одного файла.
-- **Cache-aware контроль контекста:** проверяет реальный размер `transcriptPath` на старте хода (`invocationNum == 0`) и не рвёт горячий Prompt Cache раньше времени.
-- **Evidence-Gated `Stop`:** не даёт завершить работу после правки кода без зелёного теста/линтера (лимит 1 повтор, правки только документации игнорируются; автодетект TS/JS, Python, Rust, Go, Flutter/Dart и Makefile).
-- **Offline Quota Doctor (`python3 core/doctor.py . --sessions --redact`):** проверяет `.antigravityignore`, суммарный вес правил (workspace + `~/.gemini/config/`), дубли имён правил, MCP-конфиги и локальные транскрипты >240k токенов.
+- **Защита честности тестов и маскированных пайпов:** запрашивает подтверждение при добавлении `.skip()` / `@pytest.mark.skip` / `#[ignore]` / `t.Skip()` или удалении ассертов при падающих тестах; не засчитывает `pytest || true` и `pytest | tail` без `pipefail`.
+- **Щит от случайного чтения lock-файлов и гигантских файлов:** блокирует чтение без `StartLine`/`EndLine` для `package-lock.json`, `pnpm-lock.yaml`, `Cargo.lock`, `*.min.js` и файлов >200 KB.
+- **Быстрые хуки (~26-30 мс p50):** `python3 -S`, ленивые импорты по событиям и quote-aware парсер shell-сегментов без ложных срабатываний на `git commit -m` и `grep`.
+- **Offline Quota Doctor (`python3 core/doctor.py . --sessions --redact`):** проверяет `.antigravityignore`, суммарный вес правил (workspace + `~/.gemini/config/` + установленные плагины), дубли имён правил, MCP-конфиги и реальные >240k транскрипты с процентом кэш-хитов и числом компакций.
 
 Полная документация и FAQ находятся в [README.md](../README.md).

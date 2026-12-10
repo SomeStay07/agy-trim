@@ -61,9 +61,9 @@ python3 core/doctor.py /path/to/repo --sessions --redact
   <img src="assets/hud-preview.jpg" alt="agy-trim Sidecar HUD preview" width="82%" />
 </p>
 
-- **Context size (`transcriptPath`):** O(1) `stat()` estimate with green (<180k), yellow (180k-235k), and red (>=235k auto-compaction zone) states.
-- **Cache cycle and age:** tracks turn count against Antigravity's 10-turn cache window plus elapsed time since the previous turn (`HOT <5m`, `WARM <1h`, `COLD >1h`).
-- **Hook activity:** live count of blocked loops/guardrails and current verification state (`PASS`, `PENDING`, or `clean`).
+- **Context size and exact cache telemetry (`transcript.jsonl`):** reads model-reported `input_tokens`, `cache_read_tokens`, `output_tokens`, and `model` directly from local transcripts (green <180k, yellow 180k-235k, red >=235k auto-compaction zone).
+- **Prompt-cache hit rate and trend chart:** live last-step and warm-session cache hit %, compaction and cache-reset counters, 10-turn cache cycle, cache age (`HOT <5m`, `WARM <1h`, `COLD >1h`), and an inline SVG stacked bar chart of cached vs fresh tokens over the last 12 steps.
+- **Hook activity:** live count of blocked loops/guardrails and current verification state (`PASS`, `MASKED PIPE`, `PENDING`, or `clean`).
 
 ## Hooks
 
@@ -72,9 +72,11 @@ python3 core/doctor.py /path/to/repo --sessions --redact
 | **Recursive subagent guard** | `PreToolUse`, `PostToolUse` (`invoke_subagent`, `define_subagent`, `swarm`) | Blocks nested child->grandchild spawns in the same workspace (`/boost` deadlocks) and asks confirmation on `define_subagent(EnableSubagentTools=true)`. |
 | **Subagent cap and dedup** | `PreToolUse` | Caps spawns at 3 per turn, blocks exact duplicate `(role + prompt)` calls (allowing parallel scouts on different scopes), and asks before unscoped whole-repo audits on expensive/auto tiers. |
 | **Fast-fail and loop breaker** | `PreToolUse`, `PostToolUse` | Stops on the 1st retry of `exit status 41` / logged-out CLI errors (ignoring mocked `401`s inside unit tests), 3x identical failing commands without edits, 3x edit failures on a file, or 4x identical file reads without edits or shell runs. |
-| **Cache-aware context guard** | `PreInvocation` | Checks `transcriptPath` size at turn start (`invocationNum == 0`) instead of blind step counts. Never pushes you out of a hot prompt cache early; warns near 180k and 235k tokens. |
-| **Evidence-gated stop** | `Stop`, `AfterAgent` | Blocks "Done" after non-doc code edits until a detected test, typecheck, or lint command exits `0`. Capped at 1 retry by default; zero git subprocesses during `PostToolUse`. |
-| **Safety guardrails** | `PreToolUse`, `BeforeTool` | Denies `rm -rf /`, `git push --force`, `git reset --hard`, and `DROP TABLE`; asks (`ask`) on `git push`; forces explicit confirmation (`force_ask`) on package publishes, prod deploys, bare `env`/`printenv`, and `.env`/private-key reads. |
+| **Cache-aware context guard** | `PreInvocation` | O(1) 64 KB tail-read of `transcript.jsonl` extracts exact `input_tokens + cache_read_tokens` and cache hit % at turn start (`invocationNum == 0`). Never breaks a hot prompt cache early; warns near 180k and 235k tokens. |
+| **Test-integrity and masked-pipe guard** | `PreToolUse`, `PostToolUse` | Prompts (`force_ask`) if an edit introduces new `.skip()` / `@pytest.mark.skip` / `#[ignore]` / `t.Skip()` or deletes assertions while tests are failing; rejects masked exit codes (`pytest \|\| true`, `pytest \| tail`) from marking verification as passed. |
+| **Unbounded large-read shield** | `PreToolUse` (`read_file`, `view_file`) | Blocks full unbounded reads (missing `StartLine`/`EndLine`) on lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `Cargo.lock`), minified bundles, and files >200 KB so one accidental call never floods the window. |
+| **Evidence-gated stop** | `Stop`, `AfterAgent` | Blocks "Done" after non-doc code edits until a detected test, typecheck, or lint command exits `0` (supports monorepo subdirs, ignores pre-existing dirty files, suggests targeted test files, capped at 1 retry). |
+| **Safety guardrails** | `PreToolUse`, `BeforeTool` | Quote-aware shell segment parser denies `rm -rf /`, `git push --force`, `git reset --hard`, and `DROP TABLE` in SQL clients (zero false positives on `git commit -m` or `grep`); asks (`ask`) on `git push`; forces confirmation (`force_ask`) on publishes, prod deploys, bare `env`/`printenv`, and `.env`/private-key reads. |
 
 ### Example Hook Output (Local Test)
 
@@ -95,18 +97,27 @@ python3 core/doctor.py . --sessions --redact
 Output on this repository:
 
 ```text
-# agy-trim Doctor Report (v0.3)
-- Workspace: `<workspace:6ba92dda>`
+# agy-trim Doctor Report (v0.4)
+- Workspace: `<workspace:fbce38bb>`
 - Mode: 100% offline (zero network requests)
 - Detected stacks: None auto-detected
 
 ## Baseline Context Breakdown (Per-Turn Estimate)
 - Always-on rules (workspace + global): ~171 tokens (0.9% of 20k budget, 1 file(s))
-- Skill metadata: ~121 tokens (1 skill(s))
-- MCP tool schemas (est.): ~0 tokens (0 server(s))
+- Skill metadata: ~467 tokens (5 skill(s))
+- MCP tool schemas (est.): ~1,200 tokens (1 server(s))
 - Active HANDOFF.md: ~0 tokens
-- **Estimated total baseline:** ~292 tokens
+- **Estimated total baseline:** ~1,838 tokens
+
+## Local Session Transcripts
+- Scanned: 99 | Warm (150k-240k): 4 | Bloated (>240k auto-compact zone): 9
+  - `<session:f281addf>` (antigravity-cli): 520,822 tokens, cache 97.3%, 1 compact(s) [BLOATED]
 ```
+
+Measured hook latency (`python3 -S`, per-event lazy imports, 25 runs each on macOS):
+- `pre_tool_use (read)`: **26.3 ms** p50
+- `pre_invocation (exact transcript tail)`: **26.5 ms** p50
+- `pre_tool_use (shell)` / `post_tool_use` / `stop`: **29-30 ms** p50
 
 Checks included:
 - Missing `.antigravityignore` or exposed build/vendor dirs (`node_modules/`, `dist/`, `.venv/`, `target/`, `.dart_tool/`)

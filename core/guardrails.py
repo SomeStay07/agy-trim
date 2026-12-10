@@ -1,29 +1,28 @@
-"""Deterministic safety & quota guardrails for PreToolUse / BeforeTool hooks (v0.3.1).
+"""Deterministic safety, large-read, and test-integrity guardrails (v0.4).
 
-Uses quote-aware shell segment parsing so text inside commit messages, grep/rg
-patterns, or python print statements never false-triggers destructive command
-rules, while real chained attacks (`npm test && git push -f`) are still caught.
+Uses lazy `shlex` segment parsing and lightweight `os.path` checks to stay
+fast on the hot path while preventing:
+1. Destructive shell commands (without false-tripping commit messages / grep).
+2. Secret reads, bare `env`/`printenv`, and irreversible publishes/deploys.
+3. Unbounded full reads of giant lockfiles, minified bundles, or >200 KB files.
+4. Test-tampering edits introducing `.skip()` / `@pytest.mark.skip` / `#[ignore]`
+   or deleting test assertions while tests are failing.
+5. Unscoped whole-repo subagent audits and recursive `EnableSubagentTools=true`.
 """
 
 from __future__ import annotations
 
+import os
 import re
-import shlex
-from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
-# Fork bomb check (always checked raw)
 FORK_BOMB_RE = re.compile(r":\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:")
 
-# SQL destructive statements (checked ONLY when executable is a SQL client)
 SQL_CLIENTS = {"psql", "mysql", "mariadb", "sqlite3", "duckdb", "clickhouse-client", "sqlcmd", "mongosh"}
 DESTRUCTIVE_SQL_RE = re.compile(r"\b(DROP\s+DATABASE|DROP\s+TABLE|TRUNCATE\s+TABLE)\b", re.IGNORECASE)
 
-# File-reading shell utilities checked for sensitive file paths
 FILE_READ_PROGS = {"cat", "head", "tail", "less", "more", "sed", "awk", "bat"}
 
-# Sensitive file names / patterns that should not be blindly read into model context
 SECRET_FILE_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"(^|/)\.env(\.(?!example$|sample$|template$)[^/]+)?$", re.IGNORECASE),
     re.compile(r"(^|/)(id_rsa|id_ed25519|id_ecdsa)(\.pem)?$", re.IGNORECASE),
@@ -34,7 +33,35 @@ SECRET_FILE_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"(^|/)secrets?\.(ya?ml|json|toml)$", re.IGNORECASE),
 ]
 
-# Broad unscoped repo-wide audit phrases (excludes scoped "all files in auth/" or "this diff")
+LOCKFILE_NAMES = {
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "bun.lock",
+    "bun.lockb",
+    "cargo.lock",
+    "poetry.lock",
+    "uv.lock",
+    "composer.lock",
+    "gemfile.lock",
+    "pipfile.lock",
+}
+MINIFIED_SUFFIXES = (".min.js", ".min.css", ".js.map", ".css.map", ".bundle.js")
+
+TEST_FILE_RE = re.compile(
+    r"(^|/)(tests?|__tests__|spec)/|(^|/)test_[^/]+\.py$|_(test|spec)\.(py|go|ts|tsx|js|jsx|rs|dart)$|\.(test|spec)\.(ts|tsx|js|jsx|mjs|cjs)$",
+    re.IGNORECASE,
+)
+TEST_SKIP_RE = re.compile(
+    r"(\.(skip|todo)\s*\(|(?<![a-zA-Z0-9_])(xit|xtest|xdescribe)\s*\(|"
+    r"@pytest\.mark\.skip\b|@unittest\.skip\b|pytest\.skip\s*\(|"
+    r"#\[ignore\]|\bt\.Skip\s*\(|skip\s*:\s*true\b)",
+    re.IGNORECASE,
+)
+ASSERTION_RE = re.compile(
+    r"(\bassert\b|\bself\.assert[A-Za-z_]*\s*\(|\bexpect\s*\(|\bassert_(eq|ne|matches)?!\s*\(|\bt\.(Error|Fatal|Fail)[a-zA-Z]*\s*\()"
+)
+
 BROAD_AUDIT_RE = re.compile(
     r"\b(audit|review|scan|inspect|analyze|read)\s+(the\s+)?(entire|whole|full)\s+"
     r"(repo|repository|codebase|project)\b",
@@ -43,6 +70,7 @@ BROAD_AUDIT_RE = re.compile(
 
 SHELL_TOOL_NAMES = {"run_command", "run_shell_command", "bash", "shell"}
 READ_TOOL_NAMES = {"read_file", "view_file", "read_many_files", "cat"}
+EDIT_TOOL_NAMES = {"edit_file", "write_file", "replace", "replace_file_content", "multi_replace_file_content"}
 SUBAGENT_TOOL_NAMES = {"invoke_subagent", "subagent", "task", "swarm"}
 DEFINE_SUBAGENT_TOOL_NAMES = {"define_subagent"}
 
@@ -51,10 +79,12 @@ _WRAPPER_PROGS = {"sudo", "command", "nohup", "time", "exec"}
 _DANGEROUS_RM_TARGETS = {"/", "/*", "~", "~/", "$HOME", "${HOME}", "..", "../", "*"}
 
 
-@dataclass(frozen=True)
 class GuardrailDecision:
-    decision: str  # "allow" | "deny" | "ask" | "force_ask"
-    reason: str = ""
+    __slots__ = ("decision", "reason")
+
+    def __init__(self, decision: str, reason: str = "") -> None:
+        self.decision = decision
+        self.reason = reason
 
 
 def extract_command(tool_args: dict[str, Any]) -> str:
@@ -90,14 +120,87 @@ def _is_expensive_model_tier(subagent_model: str, parent_model: str) -> bool:
     return any(tok in pm for tok in ("pro", "opus", "neon", "ultra", "high"))
 
 
+def _has_line_bounds(tool_args: dict[str, Any]) -> bool:
+    for k in ("StartLine", "EndLine", "start_line", "end_line", "ByteOffset", "offset", "limit"):
+        val = tool_args.get(k)
+        if val is not None and val != "" and val != 0:
+            return True
+    return False
+
+
+def _extract_edit_pairs(tool_args: dict[str, Any]) -> list[tuple[str, str]]:
+    pairs: list[tuple[str, str]] = []
+    edits = tool_args.get("Edits") or tool_args.get("ReplacementChunks")
+    if isinstance(edits, list):
+        for item in edits:
+            if isinstance(item, dict):
+                tgt = str(item.get("Target") or item.get("TargetContent") or "")
+                rep = str(item.get("Replacement") or item.get("ReplacementContent") or "")
+                pairs.append((tgt, rep))
+        return pairs
+    tgt = str(tool_args.get("Target") or tool_args.get("TargetContent") or tool_args.get("old_string") or "")
+    rep = str(tool_args.get("Replacement") or tool_args.get("ReplacementContent") or tool_args.get("new_string") or tool_args.get("Content") or "")
+    if tgt or rep:
+        pairs.append((tgt, rep))
+    return pairs
+
+
+def _check_test_integrity(
+    tool_args: dict[str, Any],
+    i_cfg: dict[str, Any],
+    tests_failing: bool,
+) -> GuardrailDecision:
+    path_str = extract_path(tool_args)
+    if not path_str:
+        return GuardrailDecision("allow")
+    norm = path_str.replace("\\", "/")
+    if not TEST_FILE_RE.search(norm):
+        return GuardrailDecision("allow")
+
+    pairs = _extract_edit_pairs(tool_args)
+    if not pairs:
+        return GuardrailDecision("allow")
+
+    base = os.path.basename(norm)
+    if i_cfg.get("blockTestSkipping", True):
+        for tgt, rep in pairs:
+            old_skips = len(TEST_SKIP_RE.findall(tgt))
+            new_matches = TEST_SKIP_RE.findall(rep)
+            if len(new_matches) > old_skips:
+                sample = new_matches[0][0] if isinstance(new_matches[0], tuple) else str(new_matches[0])
+                return GuardrailDecision(
+                    "force_ask",
+                    (
+                        f"[agy-trim integrity guard] Edit introduces test skip/ignore (`{sample.strip()}`) "
+                        f"in `{base}`. Fix the failing behavior instead of skipping tests, or confirm explicitly."
+                    ),
+                )
+
+    if tests_failing and i_cfg.get("blockAssertionWeakening", True):
+        old_asserts = sum(len(ASSERTION_RE.findall(tgt)) for tgt, _ in pairs)
+        new_asserts = sum(len(ASSERTION_RE.findall(rep)) for _, rep in pairs)
+        if old_asserts > 0 and new_asserts < old_asserts:
+            return GuardrailDecision(
+                "force_ask",
+                (
+                    f"[agy-trim integrity guard] Edit reduces test assertions in `{base}` "
+                    f"({old_asserts} -> {new_asserts}) while tests are failing. "
+                    "Fix the implementation or confirm explicitly if expected behavior changed."
+                ),
+            )
+
+    return GuardrailDecision("allow")
+
+
 def _split_shell_segments(cmd: str) -> list[list[str]]:
-    """Split a shell command line into quote-aware command token lists."""
+    """Split a shell command line into quote-aware command token lists (lazy shlex import)."""
+    import shlex
+
     try:
         lex = shlex.shlex(cmd, posix=True, punctuation_chars=";|&")
         lex.whitespace_split = True
         tokens = list(lex)
     except ValueError:
-        # Unbalanced quotes fallback: naive whitespace split per semicolon/newline
         return [part.split() for part in re.split(r"[;\n]+", cmd) if part.strip()]
 
     segments: list[list[str]] = []
@@ -115,22 +218,19 @@ def _split_shell_segments(cmd: str) -> list[list[str]]:
 
 
 def _unwrap_command(tokens: list[str]) -> tuple[str, list[str]]:
-    """Strip leading env assignments and wrapper binaries to return (prog, args)."""
     idx = 0
     while idx < len(tokens):
         tok = tokens[idx]
         if _ENV_ASSIGN_RE.match(tok):
             idx += 1
             continue
-        base = Path(tok).name.lower()
+        base = os.path.basename(tok).lower()
         if base in _WRAPPER_PROGS:
             idx += 1
-            # Skip short flags passed to sudo/time like `-E` or `-u root`
             while idx < len(tokens) and tokens[idx].startswith("-"):
                 idx += 1
             continue
         if base == "env":
-            # `env VAR=1 cmd ...` unwraps to `cmd`; bare `env` stays `env`
             look = idx + 1
             while look < len(tokens) and (tokens[look].startswith("-") or _ENV_ASSIGN_RE.match(tokens[look])):
                 look += 1
@@ -142,7 +242,6 @@ def _unwrap_command(tokens: list[str]) -> tuple[str, list[str]]:
 
 
 def _extract_git_subcommand(args: list[str]) -> tuple[str, list[str]]:
-    """Skip leading git global flags (`-C <dir>`, `-c k=v`, `--git-dir=...`) to get subcommand."""
     idx = 0
     flags_with_val = {"-C", "-c", "--git-dir", "--work-tree", "--namespace"}
     while idx < len(args):
@@ -168,7 +267,6 @@ def _evaluate_shell_segment(
     if not prog:
         return GuardrailDecision("allow")
 
-    # 1. Destructive commands
     if block_destructive:
         if prog == "rm":
             has_rf = any(
@@ -218,7 +316,6 @@ def _evaluate_shell_segment(
                 "[agy-trim guardrail] Blocked low-level disk overwrite command.",
             )
 
-    # 2. Secret exposure via bare env/printenv or cat/head of secret files
     if block_secrets:
         if prog in ("env", "printenv"):
             return GuardrailDecision(
@@ -233,7 +330,6 @@ def _evaluate_shell_segment(
                         f"[agy-trim guardrail] Shell command accesses sensitive file `{a}`. Confirm explicitly if needed.",
                     )
 
-    # 3. Irreversible external publish / deploy / push gates
     if ask_push_publish:
         if prog == "git":
             sub, _ = _extract_git_subcommand(args)
@@ -279,12 +375,16 @@ def evaluate_guardrails(
     tool_args: dict[str, Any],
     cfg: dict[str, Any],
     parent_model: str = "",
+    *,
+    cwd: str = "",
+    tests_failing: bool = False,
 ) -> GuardrailDecision:
     g_cfg = cfg.get("guardrails", {})
     s_cfg = cfg.get("subagentGuard", {})
+    i_cfg = cfg.get("integrityGuard", {})
     name = (tool_name or "").lower()
 
-    # 0a. Recursive subagent tool definition guard (prevents /boost grandchild deadlocks)
+    # 0a. Recursive subagent tool definition guard
     if name in DEFINE_SUBAGENT_TOOL_NAMES and s_cfg.get("enabled", True) and s_cfg.get("blockEnableSubagentTools", True):
         if bool(tool_args.get("EnableSubagentTools")):
             return GuardrailDecision(
@@ -309,20 +409,54 @@ def evaluate_guardrails(
                 ),
             )
 
+    # 0c. Anti-test-tampering integrity guard
+    if name in EDIT_TOOL_NAMES and i_cfg.get("enabled", True):
+        t_dec = _check_test_integrity(tool_args, i_cfg, tests_failing)
+        if t_dec.decision != "allow":
+            return t_dec
+
     if not g_cfg.get("enabled", True):
         return GuardrailDecision("allow")
 
-    # 1. Secret file read guard
-    if name in READ_TOOL_NAMES and g_cfg.get("blockSecretReads", True):
+    # 1. File read guards (secrets + unbounded large-file/lockfile shield)
+    if name in READ_TOOL_NAMES:
         path_str = extract_path(tool_args)
-        if path_str and _is_secret_path(path_str):
-            base = Path(path_str).name
-            return GuardrailDecision(
-                "force_ask",
-                f"[agy-trim guardrail] Reading sensitive file `{base}` may expose secrets into context. Confirm explicitly if needed.",
-            )
+        if path_str:
+            base = os.path.basename(path_str.replace("\\", "/"))
+            if g_cfg.get("blockSecretReads", True) and _is_secret_path(path_str):
+                return GuardrailDecision(
+                    "force_ask",
+                    f"[agy-trim guardrail] Reading sensitive file `{base}` may expose secrets into context. Confirm explicitly if needed.",
+                )
+            if g_cfg.get("blockUnboundedLargeReads", True) and not _has_line_bounds(tool_args):
+                base_lower = base.lower()
+                if base_lower in LOCKFILE_NAMES or base_lower.endswith(MINIFIED_SUFFIXES):
+                    return GuardrailDecision(
+                        "deny",
+                        (
+                            f"[agy-trim quota shield] Blocked unbounded read of `{base}` (lockfile/minified bundle). "
+                            "Use grep/search or pass `StartLine` and `EndLine` to avoid flooding context."
+                        ),
+                    )
+                max_bytes = int(g_cfg.get("maxUnboundedReadBytes", 204800))
+                full_path = path_str if os.path.isabs(path_str) else (os.path.join(cwd, path_str) if cwd else path_str)
+                try:
+                    if os.path.isfile(full_path):
+                        fsize = os.path.getsize(full_path)
+                        if max_bytes > 0 and fsize > max_bytes:
+                            kb = fsize // 1024
+                            est_tok = fsize // 4
+                            return GuardrailDecision(
+                                "deny",
+                                (
+                                    f"[agy-trim quota shield] `{base}` is {kb} KB (~{est_tok:,} tokens). "
+                                    "Pass `StartLine` and `EndLine` (or use search/grep) instead of reading the whole file."
+                                ),
+                            )
+                except OSError:
+                    pass
 
-    # 2. Shell command guards (segment-aware to avoid false positives in quoted strings)
+    # 2. Shell command guards
     if name in SHELL_TOOL_NAMES:
         cmd = extract_command(tool_args)
         if not cmd:
@@ -335,7 +469,6 @@ def evaluate_guardrails(
         if block_destructive and FORK_BOMB_RE.search(cmd):
             return GuardrailDecision("deny", "[agy-trim guardrail] Blocked fork bomb pattern.")
 
-        # Custom user deny patterns
         for raw_pat in g_cfg.get("extraDenyPatterns", []):
             if isinstance(raw_pat, str) and raw_pat:
                 try:
@@ -347,7 +480,6 @@ def evaluate_guardrails(
                 except re.error:
                     pass
 
-        # Evaluate each shell segment; highest severity wins (deny > force_ask > ask > allow)
         severity_rank = {"allow": 0, "ask": 1, "force_ask": 2, "deny": 3}
         best = GuardrailDecision("allow")
         for seg in _split_shell_segments(cmd):

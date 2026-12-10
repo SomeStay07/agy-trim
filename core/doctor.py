@@ -22,6 +22,7 @@ if str(_PLUGIN_ROOT) not in sys.path:
     sys.path.insert(0, str(_PLUGIN_ROOT))
 
 from core.detect import detect_stacks
+from core.transcript import analyze_transcript
 
 AGGREGATE_RULES_BUDGET_TOKENS = 20_000
 SESSION_WARM_TOKENS = 150_000
@@ -171,12 +172,9 @@ def scan_local_sessions(home_dir: Path | None = None, redact: bool = False, limi
             for f in base.glob(pat):
                 if not f.is_file():
                     continue
-                try:
-                    stat = f.stat()
-                except OSError:
-                    continue
-                size_bytes = stat.st_size
-                est_tokens = _est_tokens_from_bytes(size_bytes)
+                analysis = analyze_transcript(str(f), trend_limit=0)
+                size_bytes = analysis["bytes"]
+                est_tokens = analysis["peakContextTokens"] or analysis["currentContextTokens"]
                 raw_id = f.parent.parent.parent.name if f.name == "transcript.jsonl" else f.stem
                 tier = "bloated" if est_tokens >= SESSION_BLOATED_TOKENS else ("warm" if est_tokens >= SESSION_WARM_TOKENS else "lean")
                 sessions.append(
@@ -185,12 +183,15 @@ def scan_local_sessions(home_dir: Path | None = None, redact: bool = False, limi
                         "source": base.parent.name if base.name == "brain" else "gemini-cli",
                         "bytes": size_bytes,
                         "estTokens": est_tokens,
+                        "exactTokens": analysis["exact"],
+                        "warmCacheHitPct": analysis["warmCacheHitPct"],
+                        "compactions": analysis["compactions"],
                         "tier": tier,
                         "bloated": tier == "bloated",
                     }
                 )
 
-    sessions.sort(key=lambda s: s["bytes"], reverse=True)
+    sessions.sort(key=lambda s: s["estTokens"], reverse=True)
     return {
         "scanned": len(sessions),
         "warmOver150k": sum(1 for s in sessions if s["tier"] == "warm"),
@@ -425,7 +426,7 @@ def run_doctor(
 def format_report(report: dict[str, Any]) -> str:
     cb = report["categoryBreakdown"]
     lines: list[str] = [
-        "# agy-trim Doctor Report (v0.3)",
+        "# agy-trim Doctor Report (v0.4)",
         f"- Workspace: `{report['workspace']}`",
         f"- Mode: {report['privacy']}",
     ]
@@ -458,8 +459,11 @@ def format_report(report: dict[str, Any]) -> str:
         )
         for item in sr["largest"][:5]:
             flag = f" [{item['tier'].upper()}]" if item["tier"] != "lean" else ""
+            cache_note = f", cache {item['warmCacheHitPct']}%" if item.get("warmCacheHitPct") is not None else ""
+            comp_note = f", {item['compactions']} compact(s)" if item.get("compactions") else ""
+            tok_prefix = "" if item.get("exactTokens") else "~"
             lines.append(
-                f"  - `{item['id']}` ({item['source']}): ~{item['estTokens']:,} tokens ({item['bytes']:,} bytes){flag}"
+                f"  - `{item['id']}` ({item['source']}): {tok_prefix}{item['estTokens']:,} tokens{cache_note}{comp_note}{flag}"
             )
 
     lines.append("")

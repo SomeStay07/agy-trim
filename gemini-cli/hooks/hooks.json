@@ -6,7 +6,7 @@
           {
             "name": "agy-trim-session-start",
             "type": "command",
-            "command": "python3 ${extensionPath}/../adapters/gemini.py session_start"
+            "command": "python3 -S ${extensionPath}/../adapters/gemini.py session_start"
           }
         ]
       }
@@ -17,7 +17,7 @@
           {
             "name": "agy-trim-before-agent",
             "type": "command",
-            "command": "python3 ${extensionPath}/../adapters/gemini.py before_agent"
+            "command": "python3 -S ${extensionPath}/../adapters/gemini.py before_agent"
           }
         ]
       }
@@ -29,7 +29,7 @@
           {
             "name": "agy-trim-before-tool",
             "type": "command",
-            "command": "python3 ${extensionPath}/../adapters/gemini.py before_tool"
+            "command": "python3 -S ${extensionPath}/../adapters/gemini.py before_tool"
           }
         ]
       }
@@ -41,7 +41,7 @@
           {
             "name": "agy-trim-after-tool",
             "type": "command",
-            "command": "python3 ${extensionPath}/../adapters/gemini.py after_tool"
+            "command": "python3 -S ${extensionPath}/../adapters/gemini.py after_tool"
           }
         ]
       }
@@ -52,7 +52,7 @@
           {
             "name": "agy-trim-after-agent",
             "type": "command",
-            "command": "python3 ${extensionPath}/../adapters/gemini.py after_agent"
+            "command": "python3 -S ${extensionPath}/../adapters/gemini.py after_agent"
           }
         ]
       }

@@ -1,4 +1,4 @@
-"""Configuration loader for agy-trim v0.3.
+"""Configuration loader for agy-trim v0.4.
 
 Reads optional `.agy-trim.json` from workspace root and merges with lean defaults.
 """
@@ -6,7 +6,7 @@ Reads optional `.agy-trim.json` from workspace root and merges with lean default
 from __future__ import annotations
 
 import json
-from pathlib import Path
+import os
 from typing import Any
 
 DEFAULT_CONFIG: dict[str, Any] = {
@@ -32,8 +32,16 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "blockSecretReads": True,
         "blockDestructiveCommands": True,
         "askOnPushOrPublish": True,
+        "blockUnboundedLargeReads": True,
+        "maxUnboundedReadBytes": 204800,
         "extraDenyPatterns": [],
         "extraAskPatterns": [],
+    },
+    "integrityGuard": {
+        "enabled": True,
+        "blockTestSkipping": True,
+        "blockAssertionWeakening": True,
+        "rejectMaskedVerifyPipes": True,
     },
     "verification": {
         "enabled": True,
@@ -49,6 +57,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "contextWarnTokens": 180000,
         "contextCriticalTokens": 235000,
         "gitDriftGuard": True,
+        "sessionSnapshot": True,
     },
 }
 
@@ -63,15 +72,16 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
     return merged
 
 
-def load_config(workspace: str | Path | None) -> dict[str, Any]:
+def load_config(workspace: str | os.PathLike[str] | None) -> dict[str, Any]:
     """Load merged config from `<workspace>/.agy-trim.json` if present."""
     if not workspace:
         return _deep_merge(DEFAULT_CONFIG, {})
-    cfg_path = Path(workspace) / ".agy-trim.json"
-    if not cfg_path.is_file():
+    cfg_path = os.path.join(os.fspath(workspace), ".agy-trim.json")
+    if not os.path.isfile(cfg_path):
         return _deep_merge(DEFAULT_CONFIG, {})
     try:
-        raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+        with open(cfg_path, "r", encoding="utf-8") as fh:
+            raw = json.load(fh)
         if isinstance(raw, dict):
             return _deep_merge(DEFAULT_CONFIG, raw)
     except (OSError, json.JSONDecodeError):

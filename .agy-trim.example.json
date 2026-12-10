@@ -21,8 +21,16 @@
     "blockSecretReads": true,
     "blockDestructiveCommands": true,
     "askOnPushOrPublish": true,
+    "blockUnboundedLargeReads": true,
+    "maxUnboundedReadBytes": 204800,
     "extraDenyPatterns": [],
     "extraAskPatterns": []
+  },
+  "integrityGuard": {
+    "enabled": true,
+    "blockTestSkipping": true,
+    "blockAssertionWeakening": true,
+    "rejectMaskedVerifyPipes": true
   },
   "verification": {
     "enabled": true,
@@ -37,6 +45,7 @@
     "maxInjectChars": 2400,
     "contextWarnTokens": 180000,
     "contextCriticalTokens": 235000,
-    "gitDriftGuard": true
+    "gitDriftGuard": true,
+    "sessionSnapshot": true
   }
 }

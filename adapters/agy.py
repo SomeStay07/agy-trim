@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Antigravity (AGY) lifecycle hook adapter for agy-trim v0.3.
+"""Antigravity (AGY) lifecycle hook adapter for agy-trim v0.4.
 
-Reads camelCase protojson payload from stdin, delegates to `core/`,
-and writes strict protojson response to stdout.
+Uses per-event lazy imports + `python3 -S` to minimize hook latency.
+Reads camelCase protojson from stdin and emits strict protojson on stdout.
 """
 
 from __future__ import annotations
@@ -10,25 +10,14 @@ from __future__ import annotations
 import json
 import os
 import sys
-from pathlib import Path
 from typing import Any
 
-_PLUGIN_ROOT = Path(__file__).resolve().parent.parent
-if str(_PLUGIN_ROOT) not in sys.path:
-    sys.path.insert(0, str(_PLUGIN_ROOT))
+_PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _PLUGIN_ROOT not in sys.path:
+    sys.path.insert(0, _PLUGIN_ROOT)
 
-from core.circuit_breaker import check_pre_tool, record_post_tool
 from core.config import load_config
-from core.guardrails import evaluate_guardrails
-from core.handoff import handle_pre_invocation, handle_session_start
-from core.state import (
-    clear_parent_subagent_spawn,
-    load_state,
-    publish_hud_metrics,
-    resolve_state_path,
-    save_state,
-)
-from core.verification import evaluate_stop_gate, record_verification_event
+from core.state import load_state, publish_hud_metrics, resolve_state_path, save_state
 
 
 def _pick_workspace(payload: dict[str, Any]) -> str:
@@ -60,37 +49,23 @@ def process_event(event: str, payload: dict[str, Any]) -> dict[str, Any]:
     state_path = resolve_state_path(conv_id, artifact_dir=artifact_dir, plugin_data_dir=plugin_data)
     state = load_state(state_path)
 
-    if event == "session_start":
-        msgs = handle_session_start(workspace, state, cfg)
-        save_state(state_path, state)
-        publish_hud_metrics(conv_id, workspace, transcript_path, state)
-        if msgs:
-            return {"injectSteps": _inject_steps(msgs)}
-        return {}
-
-    if event == "pre_invocation":
-        inv_num = int(payload.get("invocationNum") or 0)
-        msgs = handle_pre_invocation(
-            workspace,
-            inv_num,
-            state,
-            cfg,
-            transcript_path=transcript_path,
-        )
-        save_state(state_path, state)
-        publish_hud_metrics(conv_id, workspace, transcript_path, state)
-        if msgs:
-            return {"injectSteps": _inject_steps(msgs), "terminationBehavior": ""}
-        return {}
-
     if event == "pre_tool_use":
+        from core.circuit_breaker import check_pre_tool
+        from core.guardrails import evaluate_guardrails
+
         tool_call = payload.get("toolCall") or {}
         tool_name = str(tool_call.get("name") or "")
         tool_args = tool_call.get("args") if isinstance(tool_call.get("args"), dict) else {}
 
-        # 1. Deterministic safety & subagent guardrails
         parent_model = str(payload.get("modelName") or "")
-        g_dec = evaluate_guardrails(tool_name, tool_args, cfg, parent_model=parent_model)
+        g_dec = evaluate_guardrails(
+            tool_name,
+            tool_args,
+            cfg,
+            parent_model=parent_model,
+            cwd=workspace,
+            tests_failing=bool(state.get("lastVerifyFailed", False)),
+        )
         if g_dec.decision != "allow":
             state["blockedCount"] = int(state.get("blockedCount", 0)) + 1
             state["lastBlockReason"] = g_dec.reason[:200]
@@ -98,7 +73,6 @@ def process_event(event: str, payload: dict[str, Any]) -> dict[str, Any]:
             publish_hud_metrics(conv_id, workspace, transcript_path, state)
             return {"decision": g_dec.decision, "reason": g_dec.reason}
 
-        # 2. Quota-protecting circuit breaker & recursion guard
         cb_dec = check_pre_tool(
             tool_name,
             tool_args,
@@ -117,6 +91,9 @@ def process_event(event: str, payload: dict[str, Any]) -> dict[str, Any]:
         return {"decision": "allow"}
 
     if event == "post_tool_use":
+        from core.circuit_breaker import record_post_tool
+        from core.verification import record_verification_event
+
         tool_call = payload.get("toolCall") or {}
         tool_name = str(tool_call.get("name") or "")
         tool_args = tool_call.get("args") if isinstance(tool_call.get("args"), dict) else {}
@@ -136,7 +113,37 @@ def process_event(event: str, payload: dict[str, Any]) -> dict[str, Any]:
         publish_hud_metrics(conv_id, workspace, transcript_path, state)
         return {}
 
+    if event == "pre_invocation":
+        from core.handoff import handle_pre_invocation
+
+        inv_num = int(payload.get("invocationNum") or 0)
+        msgs = handle_pre_invocation(
+            workspace,
+            inv_num,
+            state,
+            cfg,
+            transcript_path=transcript_path,
+        )
+        save_state(state_path, state)
+        publish_hud_metrics(conv_id, workspace, transcript_path, state)
+        if msgs:
+            return {"injectSteps": _inject_steps(msgs), "terminationBehavior": ""}
+        return {}
+
+    if event == "session_start":
+        from core.handoff import handle_session_start
+
+        msgs = handle_session_start(workspace, state, cfg)
+        save_state(state_path, state)
+        publish_hud_metrics(conv_id, workspace, transcript_path, state)
+        if msgs:
+            return {"injectSteps": _inject_steps(msgs)}
+        return {}
+
     if event == "stop":
+        from core.state import clear_parent_subagent_spawn
+        from core.verification import evaluate_stop_gate
+
         term_reason = str(payload.get("terminationReason") or "NO_TOOL_CALL")
         fully_idle = bool(payload.get("fullyIdle", True))
         continuation_active = bool(payload.get("continuationActive", False))
