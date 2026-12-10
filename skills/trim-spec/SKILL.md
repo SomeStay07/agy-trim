@@ -7,7 +7,7 @@ description: >-
   refactors, or when the user asks to plan/spec a task.
 ---
 
-# trim-spec — Fast Plan-First Spec
+# trim-spec: Fast Plan-First Spec
 
 Prevent wasted quota and off-rails edits by aligning on a crisp written plan before touching code.
 

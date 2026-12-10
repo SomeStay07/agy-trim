@@ -7,7 +7,7 @@ description: >-
   superficial tests, flag debug logs or secrets, and propose a commit message.
 ---
 
-# trim-ship — Pre-Commit Diff & Spec-Invariant Audit
+# trim-ship: Pre-Commit Diff & Spec-Invariant Audit
 
 Give the user a crisp, auditable review of everything changed before committing.
 

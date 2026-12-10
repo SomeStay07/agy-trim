@@ -7,7 +7,7 @@ description: >-
   .antigravityignore, and >240k-token local transcripts (with --redact).
 ---
 
-# trim-doctor — Offline Quota & Context Bloat Audit
+# trim-doctor: Offline Quota & Context Bloat Audit
 
 Inspect workspace + global rules and optional local session transcripts with **zero network requests**.
 

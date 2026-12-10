@@ -7,7 +7,7 @@ description: >-
   after a commit, when switching tools, or when warned about compaction.
 ---
 
-# trim-handoff — Automated & Cross-Tool Baton Handoff
+# trim-handoff: Automated & Cross-Tool Baton Handoff
 
 Compress durable session state into `.agents/HANDOFF.md` with a workspace+branch fingerprint so fresh sessions never misroute context, and optionally emit a portable cross-tool prompt.
 
@@ -34,4 +34,4 @@ Compress durable session state into `.agents/HANDOFF.md` with a workspace+branch
    ```
 3. Do **not** paste code dumps or verbose logs. Keep only durable facts.
 4. **Cross-tool portable mode**: if the user asks to hand off to Claude Code, Codex, or another AI (e.g., because one tool's quota ran out), also print a compact self-contained copy-paste prompt block containing the goal, workspace path, branch/HEAD, modified files, last verification result, and exact next step.
-5. Confirm `.agents/HANDOFF.md` is ready—opening a new Antigravity or Gemini CLI chat will load it automatically via `SessionStart` and verify the workspace/branch fingerprint.
+5. Confirm `.agents/HANDOFF.md` is ready; opening a new Antigravity or Gemini CLI chat loads it automatically via `SessionStart` and verifies the workspace/branch fingerprint.
