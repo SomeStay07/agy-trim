@@ -134,7 +134,7 @@ def evaluate_stop_gate(
             return StopDecision(False)
 
     configured = v_cfg.get("verifyCommands", [])
-    cmds = get_recommended_verify_commands(cwd, configured) if cwd else []
+    cmds = get_recommended_verify_commands(cwd, configured, mutated_files=state.get("mutatedFiles")) if cwd else []
     if not cmds:
         return StopDecision(False)
 

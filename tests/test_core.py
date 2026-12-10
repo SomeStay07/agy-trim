@@ -61,7 +61,16 @@ class TestGuardrails(unittest.TestCase):
         )
 
     def test_allows_safe_commands(self) -> None:
-        for cmd in ("pytest -q", "npm test", "git status", "rm -rf ./tmp/cache"):
+        for cmd in (
+            "pytest -q",
+            "npm test",
+            "git status",
+            "rm -rf ./tmp/cache",
+            'git commit -m "docs: mention DROP TABLE guardrail"',
+            'grep -rn "git push --force" core/',
+            'git log --grep="DROP TABLE" -n 5',
+            'python3 -c "print(\'git reset --hard\')"',
+        ):
             res = evaluate_guardrails("run_command", {"CommandLine": cmd}, DEFAULT_CONFIG)
             self.assertEqual(res.decision, "allow", f"Expected allow for: {cmd}")
 
@@ -327,6 +336,15 @@ class TestVerificationAndHandoff(unittest.TestCase):
             cfg = load_config(root)
             cmds = get_recommended_verify_commands(root, cfg["verification"]["verifyCommands"])
             self.assertEqual(cmds, ["just check"])
+
+    def test_monorepo_subdir_verify_detection(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sub = root / "apps" / "web"
+            sub.mkdir(parents=True)
+            (sub / "package.json").write_text(json.dumps({"scripts": {"test": "vitest run"}}), encoding="utf-8")
+            cmds = get_recommended_verify_commands(root, mutated_files=["apps/web/src/index.ts"])
+            self.assertEqual(cmds, ["(cd apps/web && npm test)"])
 
 
 if __name__ == "__main__":

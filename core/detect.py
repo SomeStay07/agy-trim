@@ -176,13 +176,42 @@ def detect_stacks(workspace: str | Path) -> list[DetectedStack]:
     return detected
 
 
-def get_recommended_verify_commands(workspace: str | Path, configured: list[str] | None = None) -> list[str]:
-    """Return explicit configured verify commands, or auto-detected stack commands."""
+def get_recommended_verify_commands(
+    workspace: str | Path,
+    configured: list[str] | None = None,
+    mutated_files: list[str] | None = None,
+) -> list[str]:
+    """Return explicit configured verify commands, root stack commands, or nearest monorepo subdir commands."""
     if configured:
         return [c.strip() for c in configured if isinstance(c, str) and c.strip()]
+    root = Path(workspace).resolve()
     cmds: list[str] = []
-    for stack in detect_stacks(workspace):
+    for stack in detect_stacks(root):
         for cmd in stack.verify_commands:
             if cmd not in cmds:
                 cmds.append(cmd)
+    if cmds or not mutated_files:
+        return cmds
+
+    # Monorepo fallback: walk up from each mutated file's parent dir to workspace root
+    checked_dirs: set[Path] = {root}
+    for mf in mutated_files:
+        p = Path(mf)
+        full = p if p.is_absolute() else (root / p)
+        cur = full.parent.resolve()
+        while cur != root and root in cur.parents:
+            if cur in checked_dirs:
+                cur = cur.parent
+                continue
+            checked_dirs.add(cur)
+            sub_stacks = detect_stacks(cur)
+            sub_cmds = [c for s in sub_stacks for c in s.verify_commands]
+            if sub_cmds:
+                rel_dir = cur.relative_to(root).as_posix()
+                for c in sub_cmds:
+                    scoped = f"(cd {rel_dir} && {c})"
+                    if scoped not in cmds:
+                        cmds.append(scoped)
+                break
+            cur = cur.parent
     return cmds

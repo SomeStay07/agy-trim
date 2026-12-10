@@ -69,6 +69,23 @@ def _collect_workspace_rule_files(root: Path) -> list[Path]:
     return candidates
 
 
+def _disabled_plugin_names(home: Path) -> set[str]:
+    cfg_file = home / ".gemini" / "config" / "config.json"
+    if not cfg_file.is_file():
+        return set()
+    try:
+        data = json.loads(cfg_file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return set()
+    plugins = data.get("plugins")
+    if not isinstance(plugins, dict):
+        return set()
+    return {
+        name for name, val in plugins.items()
+        if isinstance(val, dict) and val.get("enabled") is False
+    }
+
+
 def _collect_global_rule_files(home: Path) -> list[Path]:
     cfg_root = home / ".gemini" / "config"
     candidates: list[Path] = []
@@ -81,6 +98,18 @@ def _collect_global_rule_files(home: Path) -> list[Path]:
         for md in sorted(rules_dir.glob("*.md")):
             if md not in candidates:
                 candidates.append(md)
+    # Include enabled installed plugin rules (`~/.gemini/config/plugins/<name>/rules/*.md`)
+    plugins_dir = cfg_root / "plugins"
+    disabled = _disabled_plugin_names(home)
+    if plugins_dir.is_dir():
+        for plugin_dir in sorted(p for p in plugins_dir.iterdir() if p.is_dir() and not p.name.startswith(".")):
+            if plugin_dir.name in disabled:
+                continue
+            p_rules = plugin_dir / "rules"
+            if p_rules.is_dir():
+                for md in sorted(p_rules.glob("*.md")):
+                    if md not in candidates:
+                        candidates.append(md)
     return candidates
 
 
@@ -278,11 +307,22 @@ def run_doctor(
             }
         )
 
-    # 4. Audit Skills metadata overhead
+    # 4. Audit Skills metadata overhead (workspace + global + enabled installed plugins)
     ws_skills_cnt, ws_skills_toks = _scan_skills(root / ".agents" / "skills")
     gl_skills_cnt, gl_skills_toks = _scan_skills(home / ".gemini" / "config" / "skills")
-    total_skills_cnt = ws_skills_cnt + gl_skills_cnt
-    total_skills_meta_toks = ws_skills_toks + gl_skills_toks
+    pl_skills_cnt = 0
+    pl_skills_toks = 0
+    plugins_dir = home / ".gemini" / "config" / "plugins"
+    disabled = _disabled_plugin_names(home)
+    if plugins_dir.is_dir():
+        for plugin_dir in sorted(p for p in plugins_dir.iterdir() if p.is_dir() and not p.name.startswith(".")):
+            if plugin_dir.name in disabled:
+                continue
+            c, t = _scan_skills(plugin_dir / "skills")
+            pl_skills_cnt += c
+            pl_skills_toks += t
+    total_skills_cnt = ws_skills_cnt + gl_skills_cnt + pl_skills_cnt
+    total_skills_meta_toks = ws_skills_toks + gl_skills_toks + pl_skills_toks
     if total_skills_cnt > 25:
         findings.append(
             {

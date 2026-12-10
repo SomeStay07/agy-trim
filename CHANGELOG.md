@@ -2,6 +2,13 @@
 
 All notable changes to `agy-trim` are documented in this file.
 
+## [0.3.1] - 2026-12-10
+
+### Fixed
+- **Quote-aware shell segment parsing in `core/guardrails.py`**: eliminated false positives when destructive phrases (`DROP TABLE`, `git push --force`, `git reset --hard`) appear inside `git commit -m`, `git log --grep`, `grep`/`rg`, or `python3 -c` strings, while keeping full protection for real chained commands (`npm test && git push -f`, `psql -c 'DROP TABLE ...'`, `rm -rf /`).
+- **Monorepo subdirectory detection in `core/detect.py` & `core/verification.py`**: when the repo root has no top-level manifest, `Stop` now walks up from mutated files to find the nearest `package.json`, `pyproject.toml`, `Cargo.toml`, `go.mod`, or `pubspec.yaml` and suggests a scoped subdir check.
+- **Installed plugin rules & skills visibility in `core/doctor.py`**: now scans enabled plugins under `~/.gemini/config/plugins/*/rules/` and `skills/` (respecting disabled entries in `config.json`) so baseline token reports reflect actual loaded plugin rules.
+
 ## [0.3.0] - 2026-12-10
 
 ### Added
