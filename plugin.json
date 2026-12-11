@@ -1,7 +1,7 @@
 {
   "name": "agy-trim",
-  "version": "0.5.1",
-  "description": "Zero-dependency engineering harness & read-only Sidecar HUD for Antigravity and Gemini CLI: exact transcript token & prompt-cache telemetry, recursive subagent guard, test-integrity guard, large-read shield, fast-fail breaker, and offline quota doctor.",
+  "version": "0.6.0",
+  "description": "Lean, zero-dependency engineering harness for Antigravity and Gemini CLI: offline quota doctor, exact transcript context guard, evidence-gated Stop check, test-integrity guard, loop breaker, and fingerprinted handoff.",
   "logo": "assets/logo.svg",
   "author": {
     "name": "Timur Cheberda",

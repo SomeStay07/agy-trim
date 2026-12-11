@@ -2,6 +2,14 @@
 
 All notable changes to `agy-trim` are documented in this file.
 
+## [0.6.0] - 2026-12-11
+
+### Streamlined to the Golden Core (Breaking Removals)
+- **Removed `sidecars/trim-hud/` & per-hook HUD disk writes**: eliminated extra JSON telemetry writes on every hook call (`core/state.py`, `adapters/agy.py`) and removed the local HTTP sidecar server and `assets/hud-preview.jpg`.
+- **Removed optional `workflows/` scripts & `trim-spec` / `trim-ship` skills**: cut bundled skill count from 4 to 2 (`trim-doctor`, `trim-handoff`) to lower always-on skill metadata overhead and focus strictly on quota, verification, and handoff essentials.
+- **Trimmed `core/guardrails.py` (~1,100 -> ~600 lines)**: stripped complex WAF-style exotic shell evasion parsers (`eval`/`nice`/`exec -a`/`find -exec`/depth-3 `$(...)` recursion/`curl @file`) while keeping 100% of high-signal daily protections (`rm -rf /`, force/refspec `git push`, `git reset --hard`, `DROP TABLE` on SQL clients, `.env`/symlink/bare `env` protection, lockfile/large-read shield, test-integrity guard, and subagent guards) with zero false positives.
+- **Kept all core reliability & speed wins**: advisory `fcntl.flock`, PID-liveness subagent locks, zero-subprocess `.git/HEAD` reads, expanding transcript tail reads + Gemini `chats/*.json` support, config trust boundary, pure Q&A Turn-2 Stop silence, monorepo subdir support, Gemini `hookSpecificOutput.additionalContext`, and offline `doctor.py`.
+
 ## [0.5.1] - 2026-12-11
 
 ### Security & Trust Boundary

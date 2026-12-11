@@ -490,7 +490,7 @@ def run_doctor(
 def format_report(report: dict[str, Any]) -> str:
     cb = report["categoryBreakdown"]
     lines: list[str] = [
-        "# agy-trim Doctor Report (v0.5)",
+        "# agy-trim Doctor Report (v0.6)",
         f"- Workspace: `{report['workspace']}`",
         f"- Mode: {report['privacy']}",
     ]

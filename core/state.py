@@ -1,4 +1,4 @@
-"""Atomic per-conversation state & workspace subagent-depth tracker (v0.5).
+"""Atomic per-conversation state & workspace subagent-depth tracker (v0.6).
 
 Uses advisory file locking (`fcntl.flock`) + atomic `os.replace` so parallel
 hook invocations never lose updates or corrupt JSON state.
@@ -136,44 +136,6 @@ def resolve_workspace_tracker_path(workspace: str, plugin_data_dir: str | None =
     return os.path.join(base, f"active_subagents_{ws_hash}.json")
 
 
-def _hud_dir() -> str:
-    uid = os.getuid() if hasattr(os, "getuid") else 0
-    return os.path.join(_tmp_root(), f"agy-trim-hud-{uid}")
-
-
-def resolve_hud_metrics_path(workspace: str = "") -> str:
-    if workspace:
-        import hashlib
-
-        ws_hash = hashlib.sha256(_norm_workspace(workspace).encode("utf-8", errors="ignore")).hexdigest()[:12]
-        return os.path.join(_hud_dir(), f"ws_{ws_hash}.json")
-    return os.path.join(_tmp_root(), "agy-trim-hud-metrics.json")
-
-
-def list_hud_workspaces() -> list[dict[str, Any]]:
-    """Return recently updated per-workspace HUD metric snapshots for multi-window viewing."""
-    hdir = _hud_dir()
-    if not os.path.isdir(hdir):
-        return []
-    items: list[dict[str, Any]] = []
-    try:
-        for fname in os.listdir(hdir):
-            if not fname.startswith("ws_") or not fname.endswith(".json"):
-                continue
-            fpath = os.path.join(hdir, fname)
-            try:
-                with open(fpath, "r", encoding="utf-8") as fh:
-                    d = json.load(fh)
-                if isinstance(d, dict) and d.get("workspace"):
-                    items.append(d)
-            except (OSError, json.JSONDecodeError):
-                continue
-    except OSError:
-        return []
-    items.sort(key=lambda x: float(x.get("updatedEpoch") or 0.0), reverse=True)
-    return items[:10]
-
-
 def default_state() -> dict[str, Any]:
     return {
         "initialGitHead": "",
@@ -236,56 +198,6 @@ def save_state(path: str | os.PathLike[str], state: dict[str, Any]) -> None:
         with open(tmp_path, "w", encoding="utf-8") as fh:
             json.dump(state, fh, ensure_ascii=False)
         os.replace(tmp_path, fpath)
-    except OSError:
-        pass
-
-
-def publish_hud_metrics(
-    conversation_id: str,
-    workspace: str,
-    transcript_path: str,
-    state: dict[str, Any],
-    *,
-    plugin_data_dir: str | None = None,
-) -> None:
-    """Write a compact read-only telemetry snapshot for the Sidecar HUD."""
-    # Prevent subagents from clobbering the main conversation's HUD snapshot
-    if workspace and conversation_id and has_other_active_parent(
-        workspace, conversation_id, plugin_data_dir=plugin_data_dir
-    ):
-        return
-    try:
-        hud_path = resolve_hud_metrics_path()
-        snapshot = {
-            "updatedEpoch": time.time(),
-            "conversationId": conversation_id,
-            "workspace": workspace,
-            "transcriptPath": transcript_path,
-            "turnNumber": int(state.get("turnNumber", 0)),
-            "lastTurnEpoch": float(state.get("lastTurnEpoch", 0.0)),
-            "lastEventEpoch": float(state.get("lastEventEpoch", 0.0)),
-            "estTranscriptTokens": int(state.get("estTranscriptTokens", 0)),
-            "lastCacheHitPct": state.get("lastCacheHitPct"),
-            "activeModel": str(state.get("activeModel") or ""),
-            "blockedCount": int(state.get("blockedCount", 0)),
-            "lastBlockReason": str(state.get("lastBlockReason", ""))[:200],
-            "lastVerifyPassed": bool(state.get("lastVerifyPassed", False)),
-            "lastVerifyFailed": bool(state.get("lastVerifyFailed", False)),
-            "lastVerifyMasked": bool(state.get("lastVerifyMasked", False)),
-            "lastVerifyCmd": str(state.get("lastVerifyCmd", ""))[:120],
-            "codeMutated": bool(state.get("codeMutated", False)),
-        }
-        tmp_path = f"{hud_path}.tmp.{os.getpid()}"
-        with open(tmp_path, "w", encoding="utf-8") as fh:
-            json.dump(snapshot, fh, ensure_ascii=False)
-        os.replace(tmp_path, hud_path)
-        if workspace:
-            ws_hud = resolve_hud_metrics_path(workspace)
-            os.makedirs(os.path.dirname(ws_hud), mode=0o700, exist_ok=True)
-            ws_tmp = f"{ws_hud}.tmp.{os.getpid()}"
-            with open(ws_tmp, "w", encoding="utf-8") as fh:
-                json.dump(snapshot, fh, ensure_ascii=False)
-            os.replace(ws_tmp, ws_hud)
     except OSError:
         pass
 

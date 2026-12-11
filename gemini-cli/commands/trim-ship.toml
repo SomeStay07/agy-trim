@@ -1,9 +1,0 @@
-description = "Run a concise pre-commit diff, verification, and PLAN.md spec-invariant audit."
-prompt = """
-Audit the current working tree before committing:
-1. Run `git status -sb` and `git diff --stat`.
-2. Scan `git diff` for leftover debug logs, secrets, or out-of-scope edits.
-3. If `.agents/PLAN.md` exists, cross-check its invariants against test assertions in `git diff` and flag superficial/tautological tests.
-4. Verify tests/typecheck/lint pass on the current diff.
-5. Return a compact summary: Files Changed, Verification Evidence, Spec & Assertion Quality, Audit Findings, and a Conventional Commit message. Do not push.
-"""

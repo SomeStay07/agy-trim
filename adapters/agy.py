@@ -18,7 +18,7 @@ if _PLUGIN_ROOT not in sys.path:
     sys.path.insert(0, _PLUGIN_ROOT)
 
 from core.config import load_config
-from core.state import load_state, publish_hud_metrics, resolve_state_path, save_state, state_lock
+from core.state import load_state, resolve_state_path, save_state, state_lock
 
 _MAX_STDIN_BYTES = 10_000_000
 
@@ -88,7 +88,6 @@ def process_event(event: str, payload: dict[str, Any]) -> dict[str, Any]:
                 state["blockedCount"] = _safe_int(state.get("blockedCount", 0)) + 1
                 state["lastBlockReason"] = g_dec.reason[:200]
                 save_state(state_path, state)
-                publish_hud_metrics(conv_id, workspace, transcript_path, state, plugin_data_dir=plugin_data)
                 return {"decision": g_dec.decision, "reason": g_dec.reason}
 
             cb_dec = check_pre_tool(
@@ -103,7 +102,6 @@ def process_event(event: str, payload: dict[str, Any]) -> dict[str, Any]:
             )
             if cb_dec.tripped:
                 save_state(state_path, state)
-                publish_hud_metrics(conv_id, workspace, transcript_path, state, plugin_data_dir=plugin_data)
                 return {"decision": "deny", "reason": cb_dec.reason}
 
             return {"decision": "allow"}
@@ -129,7 +127,6 @@ def process_event(event: str, payload: dict[str, Any]) -> dict[str, Any]:
             )
             record_verification_event(tool_name, tool_args, error, workspace, state, cfg)
             save_state(state_path, state)
-            publish_hud_metrics(conv_id, workspace, transcript_path, state, plugin_data_dir=plugin_data)
             return {}
 
         if event == "pre_invocation":
@@ -152,7 +149,6 @@ def process_event(event: str, payload: dict[str, Any]) -> dict[str, Any]:
             tokens_changed = _safe_int(state.get("estTranscriptTokens", 0)) != prev_tokens
             if inv_num == 0 or msgs or tokens_changed:
                 save_state(state_path, state)
-                publish_hud_metrics(conv_id, workspace, transcript_path, state, plugin_data_dir=plugin_data)
             if msgs:
                 return {"injectSteps": _inject_steps(msgs), "terminationBehavior": ""}
             return {}
@@ -162,7 +158,6 @@ def process_event(event: str, payload: dict[str, Any]) -> dict[str, Any]:
 
             msgs = handle_session_start(workspace, state, cfg)
             save_state(state_path, state)
-            publish_hud_metrics(conv_id, workspace, transcript_path, state, plugin_data_dir=plugin_data)
             if msgs:
                 return {"injectSteps": _inject_steps(msgs)}
             return {}
@@ -188,7 +183,6 @@ def process_event(event: str, payload: dict[str, Any]) -> dict[str, Any]:
             )
             if decision.should_continue:
                 save_state(state_path, state)
-                publish_hud_metrics(conv_id, workspace, transcript_path, state, plugin_data_dir=plugin_data)
                 return {"decision": "continue", "reason": decision.reason}
             return {"decision": "allow"}
 
