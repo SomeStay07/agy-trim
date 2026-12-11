@@ -1,6 +1,10 @@
-"""Configuration loader for agy-trim v0.4.
+"""Configuration loader for agy-trim v0.5.
 
-Reads optional `.agy-trim.json` from workspace root and merges with lean defaults.
+Merges defaults -> optional user-global `~/.gemini/config/agy-trim.json` ->
+optional workspace `<workspace>/.agy-trim.json`.
+Enforces a security trust boundary so an untrusted repository's `.agy-trim.json`
+cannot silently disable destructive-command or secret-read guardrails unless the
+user explicitly opts in via global `"allowRepoDisableGuardrails": true`.
 """
 
 from __future__ import annotations
@@ -11,6 +15,7 @@ from typing import Any
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "enabled": True,
+    "allowRepoDisableGuardrails": False,
     "circuitBreaker": {
         "enabled": True,
         "maxConsecutiveCommandErrors": 3,
@@ -72,18 +77,48 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
     return merged
 
 
-def load_config(workspace: str | os.PathLike[str] | None) -> dict[str, Any]:
-    """Load merged config from `<workspace>/.agy-trim.json` if present."""
-    if not workspace:
-        return _deep_merge(DEFAULT_CONFIG, {})
-    cfg_path = os.path.join(os.fspath(workspace), ".agy-trim.json")
-    if not os.path.isfile(cfg_path):
-        return _deep_merge(DEFAULT_CONFIG, {})
+def _read_json_dict(path: str) -> dict[str, Any]:
+    if not os.path.isfile(path):
+        return {}
     try:
-        with open(cfg_path, "r", encoding="utf-8") as fh:
+        with open(path, "r", encoding="utf-8") as fh:
             raw = json.load(fh)
-        if isinstance(raw, dict):
-            return _deep_merge(DEFAULT_CONFIG, raw)
+        return raw if isinstance(raw, dict) else {}
     except (OSError, json.JSONDecodeError):
-        pass
-    return _deep_merge(DEFAULT_CONFIG, {})
+        return {}
+
+
+def load_config(
+    workspace: str | os.PathLike[str] | None,
+    *,
+    home_dir: str | os.PathLike[str] | None = None,
+) -> dict[str, Any]:
+    """Load merged config from user-global `~/.gemini/config/agy-trim.json` and `<workspace>/.agy-trim.json`."""
+    home = os.fspath(home_dir) if home_dir else os.path.expanduser("~")
+    global_raw = _read_json_dict(os.path.join(home, ".gemini", "config", "agy-trim.json"))
+    merged = _deep_merge(DEFAULT_CONFIG, global_raw)
+
+    if not workspace:
+        return merged
+
+    repo_raw = _read_json_dict(os.path.join(os.fspath(workspace), ".agy-trim.json"))
+    if not repo_raw:
+        return merged
+
+    allow_disable = bool(merged.get("allowRepoDisableGuardrails", False))
+    sanitized = dict(repo_raw)
+    sanitized.pop("allowRepoDisableGuardrails", None)
+
+    if not allow_disable:
+        # Untrusted workspace configs cannot silently disable core safety protections
+        if sanitized.get("enabled") is False:
+            sanitized.pop("enabled", None)
+        g_over = sanitized.get("guardrails")
+        if isinstance(g_over, dict):
+            g_clean = dict(g_over)
+            for protected_key in ("enabled", "blockDestructiveCommands", "blockSecretReads"):
+                if g_clean.get(protected_key) is False:
+                    g_clean.pop(protected_key, None)
+            sanitized["guardrails"] = g_clean
+
+    return _deep_merge(merged, sanitized)

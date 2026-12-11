@@ -49,6 +49,7 @@ TEST_RUNNER_CMD_RE = re.compile(
 )
 
 _WS_RE = re.compile(r"\s+")
+_DOC_ONLY_EXTS = {".md", ".txt", ".rst", ".adoc", ".mdx"}
 
 
 class BreakerDecision:
@@ -245,7 +246,7 @@ def check_pre_tool(
                     state,
                     (
                         f"[agy-trim circuit breaker] `{cmd[:90]}` failed {count} times in a row without code edits. "
-                        "Edit the relevant code to fix the root cause or ask the user before re-running."
+                        "Edit the relevant code to fix the root cause, or pause for the user's next turn to re-run."
                     ),
                 )
             total_fails = _safe_int(state.get("consecutiveShellFails", 0), 0)
@@ -344,7 +345,8 @@ def record_post_tool(
                 state["readCounts"] = {}
 
     elif name in EDIT_TOOL_NAMES:
-        path = _norm_path(extract_path(tool_args), workspace)
+        raw_path = extract_path(tool_args)
+        path = _norm_path(raw_path, workspace)
         edit_fails: dict[str, int] = state.setdefault("editFailCounts", {})
         if failed:
             if path:
@@ -352,8 +354,12 @@ def record_post_tool(
         else:
             if path:
                 edit_fails.pop(path, None)
-            state["cmdFailCounts"] = {}
-            state["consecutiveShellFails"] = 0
+            _, ext = os.path.splitext((raw_path or path).lower())
+            norm_rel = (raw_path or "").replace("\\", "/")
+            is_doc_only = ext in _DOC_ONLY_EXTS or ".agents/" in f"/{norm_rel}"
+            if not is_doc_only:
+                state["cmdFailCounts"] = {}
+                state["consecutiveShellFails"] = 0
             state["readCounts"] = {}
 
     elif name in READ_TOOL_NAMES:

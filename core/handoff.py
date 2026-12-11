@@ -112,6 +112,7 @@ def handle_session_start(
                 if fp:
                     fp_ws = fp.get("workspace", "")
                     fp_branch = fp.get("branch", "")
+                    fp_head = fp.get("head", "")
                     resolved_cwd = os.path.realpath(cwd)
                     resolved_fp_ws = os.path.realpath(fp_ws) if fp_ws else ""
                     if fp_ws and resolved_fp_ws != resolved_cwd:
@@ -122,6 +123,13 @@ def handle_session_start(
                         warnings.append(
                             f"Branch mismatch: handoff recorded `{fp_branch}`, current branch is `{current_branch}`."
                         )
+                    elif fp_head and current_head:
+                        cur_sha = current_head.split("@", 1)[1] if "@" in current_head else current_head
+                        fp_sha = fp_head.split("@", 1)[1] if "@" in fp_head else fp_head
+                        if fp_sha and cur_sha and not cur_sha.startswith(fp_sha) and not fp_sha.startswith(cur_sha):
+                            warnings.append(
+                                f"HEAD moved since handoff: recorded `{fp_head}`, current HEAD is `{current_head}`."
+                            )
 
                 max_chars = int(h_cfg.get("maxInjectChars", 2400))
                 truncated = content[:max_chars]
@@ -161,8 +169,12 @@ def handle_pre_invocation(
     if invocation_num == 0:
         state["stopContinueCount"] = 0
         state["turnSubagentSpawns"] = 0
-        # Allow CLI commands to retry cleanly on a new user turn after re-authentication
+        state["turnMutated"] = False
+        state["turnShellRan"] = False
+        # Allow CLI/build commands to retry cleanly on a new user turn after external/auth fixes
         state["fatalCmdErrors"] = {}
+        state["cmdFailCounts"] = {}
+        state["consecutiveShellFails"] = 0
         state["turnNumber"] = int(state.get("turnNumber", 0)) + 1
         state["lastTurnEpoch"] = now
 

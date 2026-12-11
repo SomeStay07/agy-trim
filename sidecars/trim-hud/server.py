@@ -21,12 +21,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from urllib.parse import parse_qs, urlsplit
+
 _PLUGIN_ROOT = str(Path(__file__).resolve().parent.parent.parent)
 if _PLUGIN_ROOT not in sys.path:
     sys.path.insert(0, _PLUGIN_ROOT)
 
 from core.config import load_config
-from core.state import resolve_hud_metrics_path
+from core.state import list_hud_workspaces, resolve_hud_metrics_path
 from core.transcript import analyze_transcript
 
 _DEFAULT_HUD_METRICS_PATH = Path(resolve_hud_metrics_path())
@@ -198,8 +200,8 @@ async function refresh() {
     pill.className = 'pill ' + zone;
     document.getElementById('model-pill').textContent = d.model || d.activeModel || 'idle';
     document.getElementById('tokens-hint').textContent =
-      zone === 'red' ? 'Near auto-compaction cliff. Run trim-handoff or /compact after commit.' :
-      zone === 'yellow' ? 'Ride hot prompt cache in same files; /compact after next clean commit.' :
+      zone === 'red' ? 'Near auto-compaction cliff. Run trim-handoff, or /compact (/compress) after commit.' :
+      zone === 'yellow' ? 'Ride hot prompt cache in same files; compact after next clean commit.' :
       'Healthy context budget (0 network requests).';
     const hit = d.lastCacheHitPct;
     document.getElementById('cache-hit-val').textContent = typeof hit === 'number' ? hit.toFixed(1) + '%' : '-';
@@ -228,7 +230,9 @@ async function refresh() {
     document.getElementById('last-block').textContent =
       d.lastBlockReason || 'No blocks recorded yet (100% local & read-only).';
     renderTrend(d.recentTrend || []);
-  } catch (e) {}
+  } catch (e) {
+    document.getElementById('tokens-hint').textContent = 'HUD sidecar disconnected or reloading...';
+  }
 }
 refresh();
 setInterval(refresh, 2500);
@@ -238,13 +242,18 @@ setInterval(refresh, 2500);
 """
 
 
-def _active_metrics_path() -> Path:
+def _active_metrics_path(workspace: str = "") -> Path:
     if HUD_METRICS_PATH != _DEFAULT_HUD_METRICS_PATH:
         return HUD_METRICS_PATH
+    ws = workspace or os.environ.get("ANTIGRAVITY_WORKSPACE", "")
+    if ws:
+        ws_path = Path(resolve_hud_metrics_path(ws))
+        if ws_path.is_file():
+            return ws_path
     return Path(resolve_hud_metrics_path())
 
 
-def read_live_metrics() -> dict[str, Any]:
+def read_live_metrics(workspace: str = "") -> dict[str, Any]:
     data: dict[str, Any] = {
         "exactTokens": False,
         "currentContextTokens": 0,
@@ -267,8 +276,9 @@ def read_live_metrics() -> dict[str, Any]:
         "lastVerifyMasked": False,
         "codeMutated": False,
         "cacheAgeSeconds": None,
+        "activeWorkspaces": [],
     }
-    metrics_path = _active_metrics_path()
+    metrics_path = _active_metrics_path(workspace)
     if metrics_path.is_file():
         try:
             loaded = json.loads(metrics_path.read_text(encoding="utf-8"))
@@ -310,6 +320,11 @@ def read_live_metrics() -> dict[str, Any]:
     last_activity = float(data.get("lastEventEpoch") or data.get("lastTurnEpoch") or 0.0)
     if last_activity > 0:
         data["cacheAgeSeconds"] = max(0.0, time.time() - last_activity)
+    data["activeWorkspaces"] = [
+        os.path.basename(str(item.get("workspace") or ""))
+        for item in list_hud_workspaces()
+        if item.get("workspace")
+    ]
     return data
 
 
@@ -335,9 +350,12 @@ class HudHandler(BaseHTTPRequestHandler):
             self.end_headers()
             return
 
-        path = self.path.split("?", 1)[0]
+        parsed = urlsplit(self.path)
+        path = parsed.path
         if path == "/api/metrics":
-            body = json.dumps(read_live_metrics()).encode("utf-8")
+            qs = parse_qs(parsed.query)
+            req_ws = (qs.get("workspace") or [""])[0]
+            body = json.dumps(read_live_metrics(workspace=req_ws)).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Cache-Control", "no-store")

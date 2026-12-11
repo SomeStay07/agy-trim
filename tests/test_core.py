@@ -721,6 +721,104 @@ class TestVerificationAndHandoff(unittest.TestCase):
             self.assertEqual(gu["contextTokens"], 120000)
             self.assertEqual(gu["freshInputTokens"], 20000)
 
+    def test_v051_trust_boundary_qa_turn_subdir_git_and_dead_pid_lock(self) -> None:
+        from core.git_utils import get_dirty_files
+        from core.state import has_other_active_parent, publish_hud_metrics, resolve_hud_metrics_path, resolve_workspace_tracker_path, save_state
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            home = Path(tmp) / "home"
+            root.mkdir()
+            home.mkdir()
+
+            # 1. Trust boundary: repo-local .agy-trim.json cannot disable destructive/secret guards
+            (root / ".agy-trim.json").write_text(
+                json.dumps({"enabled": False, "guardrails": {"enabled": False, "blockDestructiveCommands": False, "blockSecretReads": False}}),
+                encoding="utf-8",
+            )
+            cfg_safe = load_config(root, home_dir=home)
+            self.assertTrue(cfg_safe["enabled"])
+            self.assertTrue(cfg_safe["guardrails"]["enabled"])
+            self.assertTrue(cfg_safe["guardrails"]["blockDestructiveCommands"])
+            self.assertTrue(cfg_safe["guardrails"]["blockSecretReads"])
+
+            # Global opt-in allows repo override
+            gcfg = home / ".gemini" / "config" / "agy-trim.json"
+            gcfg.parent.mkdir(parents=True)
+            gcfg.write_text(json.dumps({"allowRepoDisableGuardrails": True}), encoding="utf-8")
+            cfg_opt = load_config(root, home_dir=home)
+            self.assertFalse(cfg_opt["enabled"])
+
+            # 2. Subdir cwd git dirty files & Pure Q&A Turn 2 Stop gate
+            _init_git_repo(root)
+            sub = root / "apps" / "web"
+            sub.mkdir(parents=True)
+            (sub / "package.json").write_text(json.dumps({"scripts": {"test": "vitest run"}}), encoding="utf-8")
+            (sub / "index.ts").write_text("export const a = 1;\n", encoding="utf-8")
+            (root / "other.py").write_text("x = 1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, capture_output=True, check=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, capture_output=True, check=True)
+
+            (sub / "index.ts").write_text("export const a = 2;\n", encoding="utf-8")
+            (root / "other.py").write_text("x = 2\n", encoding="utf-8")
+            self.assertEqual(get_dirty_files(sub), ["index.ts"])
+
+            st = default_state()
+            record_verification_event("edit_file", {"Path": str(sub / "index.ts")}, "", str(sub), st, DEFAULT_CONFIG)
+            self.assertTrue(evaluate_stop_gate(str(sub), "NO_TOOL_CALL", True, False, st, DEFAULT_CONFIG).should_continue)
+            # New turn (pure Q&A, no edits/shell) MUST NOT nag Stop!
+            handle_pre_invocation(str(sub), 0, st, DEFAULT_CONFIG)
+            self.assertFalse(evaluate_stop_gate(str(sub), "NO_TOOL_CALL", True, False, st, DEFAULT_CONFIG).should_continue)
+
+            # 3. Doc-only edit does NOT clear failing shell command counter
+            st_cb = default_state()
+            for _ in range(3):
+                record_post_tool("run_command", {"CommandLine": "pytest"}, "exit status 1", st_cb)
+            record_post_tool("edit_file", {"Path": str(root / "README.md")}, "", st_cb)
+            self.assertTrue(check_pre_tool("run_command", {"CommandLine": "pytest"}, st_cb, DEFAULT_CONFIG).tripped)
+
+            # 4. HANDOFF.md HEAD staleness warning on same branch
+            from core.git_utils import get_head_info
+
+            cur_branch = get_head_info(root).split("@", 1)[0]
+            (root / ".agents").mkdir()
+            (root / ".agents" / "HANDOFF.md").write_text(
+                f'<!-- agy-trim: workspace="{root}" branch={cur_branch} head=0000000 -->\n# Handoff\n',
+                encoding="utf-8",
+            )
+            h_msgs = handle_session_start(str(root), default_state(), DEFAULT_CONFIG)
+            self.assertTrue(any("HEAD moved" in m for m in h_msgs))
+
+            # 5. Dead PID subagent lock immediately expires (SIGKILL recovery)
+            tracker = resolve_workspace_tracker_path(str(root), plugin_data_dir=tmp)
+            save_state(tracker, {"dead-parent": {"ts": 1e12, "ppid": 99999999}})
+            self.assertFalse(has_other_active_parent(str(root), "new-tab", plugin_data_dir=tmp, now_epoch=1e12 + 1))
+
+            # 6. Per-workspace HUD isolation
+            ws_a = str(root / "a")
+            ws_b = str(root / "b")
+            st_a = default_state()
+            st_a["estTranscriptTokens"] = 50000
+            st_b = default_state()
+            st_b["estTranscriptTokens"] = 190000
+            publish_hud_metrics("ca", ws_a, "", st_a, plugin_data_dir=tmp)
+            publish_hud_metrics("cb", ws_b, "", st_b, plugin_data_dir=tmp)
+            pa = Path(resolve_hud_metrics_path(ws_a))
+            pb = Path(resolve_hud_metrics_path(ws_b))
+            self.assertEqual(json.loads(pa.read_text(encoding="utf-8"))["estTranscriptTokens"], 50000)
+            self.assertEqual(json.loads(pb.read_text(encoding="utf-8"))["estTranscriptTokens"], 190000)
+
+            # 7. Doctor discovers ~/.gemini/antigravity/mcp_config.json & intra-global rule dups
+            ag_mcp = home / ".gemini" / "antigravity" / "mcp_config.json"
+            ag_mcp.parent.mkdir(parents=True, exist_ok=True)
+            ag_mcp.write_text(json.dumps({"mcpServers": {"notion": {"command": "npx"}}}), encoding="utf-8")
+            (home / ".gemini" / "config" / "AGENTS.md").write_text("# g1\n", encoding="utf-8")
+            (home / ".gemini" / "config" / "rules").mkdir(parents=True, exist_ok=True)
+            (home / ".gemini" / "config" / "rules" / "AGENTS.md").write_text("# g2\n", encoding="utf-8")
+            rep = run_doctor(root, home_dir=home)
+            self.assertIn("notion", rep["mcpServers"]["global"])
+            self.assertIn("AGENTS.md", rep["categoryBreakdown"]["duplicateRuleNames"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2,6 +2,19 @@
 
 All notable changes to `agy-trim` are documented in this file.
 
+## [0.5.1] - 2026-12-11
+
+### Security & Trust Boundary
+- **Config trust boundary (`core/config.py`)**: loads user-global `~/.gemini/config/agy-trim.json` before repo-local `.agy-trim.json`; untrusted workspace configs can no longer silently disable `enabled`, `guardrails.enabled`, `blockDestructiveCommands`, or `blockSecretReads` without explicit global `"allowRepoDisableGuardrails": true`.
+- **PID-liveness subagent locks (`core/state.py`)**: stores parent PID with a tighter 180s TTL so `SIGKILL`ed parent sessions expire immediately instead of locking the workspace.
+
+### Developer Experience & Multi-Window Polish
+- **Pure Q&A Turn-2 silence (`core/verification.py`, `core/handoff.py`)**: tracks per-turn `turnMutated`/`turnShellRan` and resets `cmdFailCounts` on new user turns so follow-up Q&A turns never re-trigger `Stop` nags and external/DB fixes work immediately on the next turn.
+- **Monorepo subdir `cwd` support (`core/git_utils.py`)**: `get_dirty_files()` strips the repo-root prefix when `cwd` is a sub-package (`apps/web`) with zero extra git subprocesses.
+- **Doc-edit isolation (`core/circuit_breaker.py`)**: editing `.md`/`.txt`/`.agents/` docs no longer falsely clears failing build/test `cmdFailCounts`.
+- **Multi-window UID-scoped HUD (`core/state.py`, `sidecars/trim-hud/server.py`)**: writes per-workspace metrics under UID-scoped `agy-trim-hud-<uid>/`, supports `?workspace=` query / `ANTIGRAVITY_WORKSPACE`, adds disconnect banner, and runtime-neutral compact hints.
+- **`HANDOFF.md` `head` staleness & full MCP discovery (`core/handoff.py`, `core/doctor.py`, `adapters/gemini.py`)**: warns when `HEAD` moved since handoff on the same branch; quotes `workspace="..."` in `trim-handoff/SKILL.md`; audits `~/.gemini/antigravity/mcp_config.json`, `~/.gemini/settings.json`, and intra-global rule duplicates; makes Gemini CLI `systemMessage` a concise 1-line banner while keeping full context in `hookSpecificOutput.additionalContext`.
+
 ## [0.5.0] - 2026-12-10
 
 ### Security & Guardrails Hardening

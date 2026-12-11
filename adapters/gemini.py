@@ -131,8 +131,9 @@ def process_event(event: str, payload: dict[str, Any]) -> dict[str, Any]:
             save_state(state_path, state)
             if msgs:
                 combined = "\n\n".join(msgs)
+                summary = msgs[0].splitlines()[0][:140]
                 return {
-                    "systemMessage": combined,
+                    "systemMessage": summary,
                     "hookSpecificOutput": {
                         "hookEventName": "BeforeAgent",
                         "additionalContext": combined,
@@ -147,8 +148,9 @@ def process_event(event: str, payload: dict[str, Any]) -> dict[str, Any]:
             save_state(state_path, state)
             if msgs:
                 combined = "\n\n".join(msgs)
+                summary = msgs[0].splitlines()[0][:140]
                 return {
-                    "systemMessage": combined,
+                    "systemMessage": summary,
                     "hookSpecificOutput": {
                         "hookEventName": "SessionStart",
                         "additionalContext": combined,

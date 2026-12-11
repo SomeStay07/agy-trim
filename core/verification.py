@@ -260,6 +260,7 @@ def record_verification_event(
                 rel_path = path
         if not rel_path or not _is_ignored_file(rel_path, cfg):
             state["codeMutated"] = True
+            state["turnMutated"] = True
             state["mutatedSinceVerify"] = True
             state["lastVerifyPassed"] = False
             state["lastVerifyMasked"] = False
@@ -272,6 +273,7 @@ def record_verification_event(
         cmd = extract_command(tool_args)
         if cmd:
             state["shellCommandRan"] = True
+            state["turnShellRan"] = True
         configured = cfg.get("verification", {}).get("verifyCommands", [])
         kind = _classify_verify_command(cmd, configured)
         if kind is not None:
@@ -374,8 +376,9 @@ def evaluate_stop_gate(
     if state.get("codeMutated", False) and state.get("lastVerifyPassed") and not state.get("mutatedSinceVerify", False):
         return StopDecision(False)
 
-    # Skip git subprocess completely on pure Q&A turns with zero edits and zero shell runs
-    if not state.get("codeMutated", False) and not state.get("shellCommandRan", False):
+    # Skip Stop gate completely on pure Q&A turns with no edits or shell runs in the current turn
+    turn_active = bool(state.get("turnMutated", False) or state.get("turnShellRan", False))
+    if not turn_active:
         return StopDecision(False)
 
     # Lazy imports (only executed on actual Stop gate check)

@@ -135,11 +135,28 @@ def get_head_info(cwd: str | Path) -> str:
     return f"{branch_name}@{sha.strip()}"
 
 
+def _subdir_prefix(cwd: str | Path) -> str:
+    """Return POSIX relative prefix when `cwd` is a subdirectory inside a git repo, else `""`."""
+    git_dir = _find_git_dir(cwd)
+    if not git_dir or os.path.basename(git_dir) != ".git":
+        return ""
+    repo_root = os.path.dirname(git_dir)
+    try:
+        real_cwd = os.path.realpath(os.fspath(cwd))
+        rel = os.path.relpath(real_cwd, repo_root).replace("\\", "/")
+    except (OSError, ValueError):
+        return ""
+    if rel in ("", ".") or rel.startswith(".."):
+        return ""
+    return rel.rstrip("/") + "/"
+
+
 def get_dirty_files(cwd: str | Path) -> list[str]:
-    """Return list of modified/untracked file paths from `git status --porcelain`."""
+    """Return list of modified/untracked file paths relative to `cwd`."""
     out = _run_git(cwd, ["-c", "core.quotePath=false", "status", "--porcelain"])
     if not out:
         return []
+    prefix = _subdir_prefix(cwd)
     files: list[str] = []
     for line in out.splitlines():
         if len(line) < 4:
@@ -149,6 +166,12 @@ def get_dirty_files(cwd: str | Path) -> list[str]:
             raw_path = raw_path.split(" -> ", 1)[1].strip()
         if raw_path.startswith('"') and raw_path.endswith('"'):
             raw_path = raw_path[1:-1]
+        if not raw_path:
+            continue
+        if prefix:
+            if not raw_path.startswith(prefix):
+                continue
+            raw_path = raw_path[len(prefix) :]
         if raw_path:
             files.append(raw_path)
     return files

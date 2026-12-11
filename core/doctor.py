@@ -279,6 +279,7 @@ def run_doctor(
     total_rule_tokens = 0
     ws_rule_names: set[str] = set()
     gl_rule_names: set[str] = set()
+    gl_name_counts: dict[str, int] = {}
 
     for scope, files in (("workspace", ws_rule_files), ("global", gl_rule_files)):
         for rf in files:
@@ -294,6 +295,7 @@ def run_doctor(
             else:
                 rel = f"~/.gemini/config/{rf.relative_to(home / '.gemini' / 'config')}"
                 gl_rule_names.add(rf.name)
+                gl_name_counts[rf.name] = gl_name_counts.get(rf.name, 0) + 1
             display_rel = (
                 _redact_str(rel, "rule")
                 if redact and rf.name not in ("AGENTS.md", "GEMINI.md", "CLAUDE.md")
@@ -311,7 +313,8 @@ def run_doctor(
                     }
                 )
 
-    duplicate_rule_names = sorted(ws_rule_names & gl_rule_names)
+    intra_global_dups = {n for n, cnt in gl_name_counts.items() if cnt > 1}
+    duplicate_rule_names = sorted((ws_rule_names & gl_rule_names) | intra_global_dups)
     display_dups = [
         _redact_str(n, "rule") if redact and n not in ("AGENTS.md", "GEMINI.md", "CLAUDE.md") else n
         for n in duplicate_rule_names
@@ -363,9 +366,14 @@ def run_doctor(
             }
         )
 
-    # 5. Audit MCP servers & estimated schema weight
+    # 5. Audit MCP servers & estimated schema weight (workspace + global AGY & Gemini configs)
     ws_mcp = _inspect_mcp_config(root / ".agents" / "mcp_config.json")
-    gl_mcp = _inspect_mcp_config(home / ".gemini" / "config" / "mcp_config.json")
+    global_mcp_paths = [
+        (home / ".gemini" / "config" / "mcp_config.json", "~/.gemini/config/mcp_config.json"),
+        (home / ".gemini" / "antigravity" / "mcp_config.json", "~/.gemini/antigravity/mcp_config.json"),
+        (home / ".gemini" / "settings.json", "~/.gemini/settings.json"),
+    ]
+    gl_mcp_names: list[str] = []
     if ws_mcp["invalidJson"]:
         findings.append(
             {
@@ -374,14 +382,24 @@ def run_doctor(
                 "message": "Invalid JSON in workspace `.agents/mcp_config.json`. Fix syntax so MCP servers parse cleanly.",
             }
         )
-    if gl_mcp["invalidJson"]:
-        findings.append(
-            {
-                "severity": "HIGH",
-                "area": "mcp",
-                "message": "Invalid JSON in global `~/.gemini/config/mcp_config.json`. Fix syntax so MCP servers parse cleanly.",
-            }
-        )
+    for gpath, glabel in global_mcp_paths:
+        res = _inspect_mcp_config(gpath)
+        if res["invalidJson"]:
+            findings.append(
+                {
+                    "severity": "HIGH",
+                    "area": "mcp",
+                    "message": f"Invalid JSON in global `{glabel}`. Fix syntax so MCP servers parse cleanly.",
+                }
+            )
+        for name in res["names"]:
+            if name not in gl_mcp_names:
+                gl_mcp_names.append(name)
+    gl_mcp = {
+        "count": len(gl_mcp_names),
+        "names": gl_mcp_names,
+        "estRuntimeSchemaTokens": len(gl_mcp_names) * 1200,
+    }
     total_mcp_count = ws_mcp["count"] + gl_mcp["count"]
     est_mcp_runtime_toks = ws_mcp["estRuntimeSchemaTokens"] + gl_mcp["estRuntimeSchemaTokens"]
     if total_mcp_count >= 5:
